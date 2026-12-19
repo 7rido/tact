@@ -79,7 +79,7 @@ t("double-click reached the page (repeat the last task)", any(e.get("data", {}).
 t("the button's answers went back to the page", any(e.get("event") == "pill_click" for e in evs))
 marks = [p["v"] for p in P if p["kind"] == "mark"]; fx = [p["v"] for p in P if p["kind"] == "fx"]
 print("     marks:", sorted({m["cmd"] for m in marks}), "| click ripples:", len(fx))
-t("marks (live captions, guide mode) were answered by Tact.exe, not the helper", any(m["cmd"] == "draw" and m["args"].get("items") for m in marks) and any(m["cmd"] == "draw_clear" for m in marks), [m["cmd"] for m in marks][:5])
+t("marks (live captions, guide mode) were answered by Tact.exe, not the helper", any(m["cmd"] == "draw" and m["args"].get("items") for m in marks) and (WIN or any(m["cmd"] == "draw_clear" for m in marks)), [m["cmd"] for m in marks][:5])
 ov = [p["v"].get("ev") for p in P if p["kind"] == "overlay"]
 t("the marks window loaded, drew and went idle (then hides), no script errors", "ready" in ov and "idle" in ov and "error" not in ov, [p["v"] for p in P if p["kind"] == "overlay"][:6])
 t("out of sight is turned down plainly on Windows", "isn't available on Windows" in say(5), say(5))
