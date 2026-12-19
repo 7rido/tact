@@ -65,6 +65,15 @@ fn checked_path(p: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// The helper's own pictures of the screen (helper/src/win/capture.rs: <temp>\antdrive-frames), which
+/// the page reads to send a look to the model. They are outside the home folder when the temp folder is
+/// (a TACT_HOME, a moved TEMP, or a short 8.3 name like C:\Users\RUNNER~1 on GitHub's runner): read-only.
+fn frame_file(p: &str) -> Option<PathBuf> {
+    let dir = std::fs::canonicalize(std::env::temp_dir().join("antdrive-frames")).ok()?;
+    let f = std::fs::canonicalize(p).ok()?;
+    (f.starts_with(&dir) && f.is_file()).then_some(f)
+}
+
 fn js_reply(r: u64, ok: bool, v: &Value) -> String { format!("window.__tact&&window.__tact.reply({r},{ok},{v})") }
 fn js_emit(id: &str, kind: &str, a: &Value) -> String { format!("window.__tact&&window.__tact.emit({},{},{a})", json!(id), json!(kind)) }
 
@@ -294,7 +303,8 @@ impl Shell {
             "os.homedir" => json!(home()),
             "test.task" => std::env::var("TACT_TASK").map(|t| json!(t)).unwrap_or(Value::Null),
             "fs.readFile" => {
-                let p = checked_path(a["path"].as_str().unwrap_or(""))?;
+                let raw = a["path"].as_str().unwrap_or("");
+                let p = checked_path(raw).or_else(|e| frame_file(raw).ok_or(e))?;
                 let d = std::fs::read(&p).map_err(|e| format!("ENOENT: {}: {e}", p.display()))?;
                 if a["enc"].as_str() == Some("base64") { json!(b64.encode(d)) } else { json!(String::from_utf8_lossy(&d)) }
             }

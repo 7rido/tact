@@ -715,27 +715,42 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     clearInterval(no); process.exit(0);
   }
   if (process.env.SCENARIO === "7") {
-    const say = async (text) => { await a.run(text); return a.lastSay; };
+    // Your own keys: picking a provider, where pictures go, a key said out loud, removing a key.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const say = async (text) => { await a.run(text); return a.lastSay ?? ""; };
     const claudeCalls = () => prompts.length, llmCalls = () => (globalThis.__llm ?? []).length;
-    console.log("menu at start:", __done.tier());
-    console.log("1 use deepseek (no key yet):", await say("use deepseek"));
-    console.log("  key box asked for:", JSON.stringify(globalThis.__keyPrompts), "| menu:", __done.tier());
+    t("the menu starts on Claude", __done.tier() === "default", __done.tier());
+    const s1 = await say("use deepseek");
+    t("'use deepseek' with no key yet: the helper's key box opens, DeepSeek Flash is picked, and it says what goes where",
+      JSON.stringify(globalThis.__keyPrompts ?? []).includes('"provider":"deepseek"') && __done.tier() === "ext:deepseek:deepseek-flash" && /go to DeepSeek instead of Claude/.test(s1) && /ask before every Return/.test(s1), s1.slice(0, 120));
     const c0 = claudeCalls();
     await a.run("Go through the test wizard and press start");
-    console.log("2 task planned by:", llmCalls(), "provider call(s),", claudeCalls() - c0, "Claude call(s) | say:", a.lastSay, "| stats:", globalThis.__stats);
-    console.log("  provider got:", JSON.stringify({ provider: __llm[0].provider, base_url: __llm[0].base_url, model: __llm[0].model, extra: __llm[0].extra, images: __llm[0].images, prompt_chars: __llm[0].prompt.length }));
+    t("a task is planned by the provider, not Claude", llmCalls() > 0 && claudeCalls() === c0, `${llmCalls()} provider, ${claudeCalls() - c0} Claude`);
+    const g = __llm[0] ?? {};
+    t("  the provider call: its own address and model, thinking off, no pictures", g.provider === "deepseek" && g.base_url === "https://api.deepseek.com" && g.model === "deepseek-flash" && g.extra?.thinking?.type === "disabled" && (g.images ?? []).length === 0, JSON.stringify({ base: g.base_url, model: g.model, images: g.images }));
     const pic = Object.assign(new Blob([new Uint8Array(4)], { type: "image/jpeg" }), { antPath: "/tmp/antdrive-frames/frame-1.jpg" });
-    let n = llmCalls(), cc = claudeCalls(); await __done.askModel("look", { images: [pic] }); console.log("3 picture with Flash, provider pictures off -> Claude:", claudeCalls() - cc === 1 && llmCalls() === n);
-    console.log("  ", await say("provider pictures on"));
-    n = llmCalls(); await __done.askModel("look", { images: [pic] }); console.log("  picture with Flash, provider pictures on -> provider:", llmCalls() - n === 1, "paths:", JSON.stringify(__llm[__llm.length - 1].images));
-    console.log("4 switch:", await say("use deepseek v4 pro"), "| menu:", __done.tier());
-    n = llmCalls(); const c1 = claudeCalls(); await __done.askModel("look", { images: [pic] }); console.log("  picture with the text-only model -> Claude:", claudeCalls() - c1 === 1, "provider:", llmCalls() - n);
-    console.log("5 not a model:", await say("use the search box to find cats") !== undefined, "| menu still:", __done.tier());
-    console.log("6 back:", await say("use claude"), "| menu:", __done.tier());
+    let n = llmCalls(), cc = claudeCalls(); await __done.askModel("look", { images: [pic] });
+    t("a picture, provider pictures off: it goes to Claude, not the provider", claudeCalls() - cc === 1 && llmCalls() === n);
+    await say("provider pictures on");
+    n = llmCalls(); await __done.askModel("look", { images: [pic] });
+    t("  provider pictures on: the provider gets the picture's path", llmCalls() - n === 1 && JSON.stringify(__llm[__llm.length - 1].images) === JSON.stringify([pic.antPath]));
+    const s4 = await say("use deepseek v4 pro");
+    t("'use deepseek v4 pro' picks it, and says it takes text only", __done.tier() === "ext:deepseek:deepseek-v4-pro" && /takes text only/.test(s4), __done.tier());
+    n = llmCalls(); const c1 = claudeCalls(); await __done.askModel("look", { images: [pic] });
+    t("  a picture with a text-only model goes to Claude", claudeCalls() - c1 === 1 && llmCalls() === n);
+    await say("use the search box to find cats");
+    t("'use the search box…' is a task, not a model switch", __done.tier() === "ext:deepseek:deepseek-v4-pro", __done.tier());
+    const s6 = await say("use claude");
+    t("'use claude' goes back", __done.tier() === "default" && /Claude/.test(s6), s6);
     // a made-up key, built here so secret scanners don't flag it
-    console.log("7 a key in a sentence:", await say("add deepseek key " + ["sk", "test".repeat(8)].join("-")));
-    console.log("8 remove:", await say("remove deepseek key"), "| key now:", globalThis.__key);
-    console.log("9 unknown:", await say("add foobar api key"));
+    const fake = ["sk", "test".repeat(8)].join("-");
+    const s7 = await say("add deepseek key " + fake);
+    const kept = [...[...(globalThis.__files ?? new Map()).values()].map(String), ...(globalThis.__appended ?? []).map(String)].join("\n");
+    t("a key said in a sentence: refused, and not kept in any file or log", /looks like a key/.test(s7) && !kept.includes(fake) && !prompts.some((p) => p.includes(fake)) && !(globalThis.__llm ?? []).some((q) => q.prompt?.includes(fake)), s7);
+    const s8 = await say("remove deepseek key");
+    t("'remove deepseek key' removes it from the Keychain", /Removed the DeepSeek key/.test(s8) && globalThis.__key === false, s8);
+    const s9 = await say("add foobar api key");
+    t("an unknown provider: says which ones it knows", /don't know a provider called foobar/.test(s9) && /DeepSeek/.test(s9), s9);
     process.exit(0);
   }
   if (process.env.SCENARIO === "6") {
