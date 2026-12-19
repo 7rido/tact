@@ -15,6 +15,18 @@ artifact route only works for an artifact in your own Claude account: Claude let
 control your Mac. The owner's copy is [the Tact page on Claude](https://claude.ai/artifact/NNiGN5bLz1W1fAZfkgjJwH),
 which opens only for people it has been shared with.
 
+## Download
+
+**[Latest release](https://github.com/7rido/tact/releases/latest)**:
+
+- **Mac**: `Tact-…-mac.dmg`. Open it, drag Tact into Applications, then follow the steps below.
+- **Windows** (untested): `Tact-…-windows-untested.zip`, a first build for Windows 10/11 that has
+  not run on a real PC yet. Start with `look-only-check.ps1` from the zip, which only looks at the
+  screen, and open an issue with its result.
+
+The Mac app is signed with a home-made certificate, not by Apple, so the first start needs
+**Open Anyway** (step 2 below). Each release lists SHA-256 checksums of its files.
+
 ## What you need
 
 - A Mac with Apple silicon (M1 or later). Voice needs macOS 26.
@@ -40,9 +52,9 @@ mute, remembered tasks, or hiding it in the menu bar.
 
 ## Set it up (about five minutes)
 
-1. Get Tact.app. There is no download yet: build it yourself (see
-   [Build](#build-macos-apple-silicon-xcode) below), or get `Tact.dmg` from someone who built it
-   (`make-dmg.sh` makes one to share). Drag Tact into your Applications folder.
+1. Get Tact.app: download the `.dmg` from the [latest release](https://github.com/7rido/tact/releases/latest)
+   (or build it yourself, see [Build](#build-macos-apple-silicon-xcode) below). Open it and drag
+   Tact into your Applications folder.
 2. Open Tact. macOS says it can't check the developer: go to System Settings › Privacy & Security
    and choose **Open Anyway**, only if you trust who gave it to you.
 3. In Tact's window type `add Claude key` (or `add DeepSeek key`) and paste your key into the box
@@ -84,7 +96,7 @@ When Tact needs your permission (sending, deleting, submitting), it asks out lou
 ## Let Claude walk you through it
 
 Paste this into a chat with Claude, and it will take you through the setup step by step. (It
-starts from a `Tact.dmg`; see step 1 above for where that comes from.)
+starts from the `.dmg` in the [latest release](https://github.com/7rido/tact/releases/latest).)
 
 ```text
 I want to set up Tact, a voice assistant that works my Mac for me (it clicks, types and opens apps after I say "Hey Tact"). I have downloaded Tact.dmg. Walk me through it one step at a time and wait for me after each step:
