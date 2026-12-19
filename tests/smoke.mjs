@@ -50,7 +50,7 @@ function scriptedObs(args) {
   if (process.env.SCENARIO === "2" || process.env.SCENARIO === "18") return scriptedObs2(args);
   if (process.env.SCENARIO === "6") return { ...obs, frame_id: observes.length + 1, elements_hash: "h" + (nActs % 4), elements: [E("e1", "Button", (nActs % 4) === 1 ? "Continue" : "Next"), ...filler], texts: (nActs % 4) >= 2 ? ["Wizard complete: Ada"] : [], seen: args.ocr ? [{ id: "s1", text: "Start", frame: [300, 300, 60, 20] }, { id: "s2", text: "Count: " + ((nActs % 4) === 3 ? 1 : 0), frame: [300, 200, 80, 20] }] : [] };
   if (process.env.SCENARIO === "4" || process.env.SCENARIO === "5") return { ...obs, frame_id: observes.length + 1, window: { title: "T", frame: [100, 100, 800, 600] }, elements: [E("e1", "Button", "Next"), ...filler] };
-  if (globalThis.__obsHook) return globalThis.__obsHook({ ...obs, frame_id: observes.length + 1, elements_hash: "h" + nActs });
+  if (globalThis.__obsHook) return globalThis.__obsHook({ ...obs, frame_id: observes.length + 1, elements_hash: "h" + nActs }, args);
   const o = { ...obs, frame_id: observes.length + 1, elements_hash: "h" + nActs };
   if (nActs === 0) o.elements = [E("e1", "Button", "Next"), E("e2", "TextField", "Your name"), ...filler];
   else if (nActs === 1) o.elements = [E("e1", "Button", "Continue"), ...filler];
@@ -227,6 +227,32 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  without a file read, a named site still opens unasked", globalThis.__confirms.length === 0 && acts.some((x) => x.actions[0].action === "open_url"));
     // a remembered task with other values: its Return asks
     clearInterval(no); process.exit(0);
+  }
+  if (process.env.SCENARIO === "29") {
+    // A task that had to look once: its later plans on the same app come with a picture, so the
+    // model doesn't spend a whole call asking to look again.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    // A screen whose names don't tell enough, and a picture whenever one is asked for.
+    globalThis.__obsHook = (o, args) => ({ ...o, elements: [E("e1", "Button", "Row"), ...filler],
+      ...(args?.max_side > 0 ? { image: { path: "/tmp/antdrive-test.jpg", width: 800, height: 600, to_screen: 1, origin: [0, 0] } } : {}) });
+    const o0 = (globalThis.__sampleOpts ?? []).length;
+    globalThis.__sampleTexts = [
+      J({ thought: "the list has no names; need a look", risk: "none" }, { do: { action: "screenshot" } }),
+      J({ thought: "the row is the first button", risk: "none" }, { do: { action: "left_click", element: "e1" }, check: "A made-up heading that never shows" }),
+      J({ thought: "it opened", risk: "none" }, { end: true, done: true, say: "Opened the first row." })];
+    await a.run("open the first row of the example list"); await sleep2(200);
+    const pic = (globalThis.__sampleOpts ?? []).slice(o0).map((o) => o.images > 0), plans = pic;
+    t("three plans: text first, then the look it asked for, then the plan after a missed check", plans.length === 3, `${plans.length} plans`);
+    t("  the first plan had no picture, the second had the one it asked for", pic[0] === false && pic[1] === true, JSON.stringify(pic));
+    t("  the third came with a picture unasked (this task had to look here)", pic[2] === true, JSON.stringify(pic));
+    const o1 = (globalThis.__sampleOpts ?? []).length;
+    globalThis.__sampleTexts = [J({ thought: "a plain click", risk: "none" }, { do: { action: "left_click", element: "e1" }, check: "Another made-up heading" }),
+      J({ thought: "done", risk: "none" }, { end: true, done: true, say: "Done." })];
+    await a.run("press the first example button"); await sleep2(200);
+    const pic2 = (globalThis.__sampleOpts ?? []).slice(o1).map((o) => o.images > 0);
+    t("a new task starts without that: its re-plan after a missed check has no picture", pic2.length === 2 && pic2[1] === false, JSON.stringify(pic2));
+    process.exit(0);
   }
   if (process.env.SCENARIO === "28") {
     // Speech heard without "Hey Tact" that Tact can't make out (a video, people nearby): no spoken
