@@ -99,8 +99,9 @@ Never ask me to paste my key into this chat.
 
 ## What it does and doesn't do
 
-- It asks before anything that sends, submits, deletes or pays. It is told never to type
-  passwords or card numbers, and it can't read what is in password fields.
+- It asks before anything that sends, submits, deletes or pays. It won't type into password
+  fields (the helper refuses) and can't read what is in them, and it is told never to enter card
+  numbers.
 - Until you say "Hey Tact", what the microphone hears stays on your Mac.
 - What it sees on screen, and what you ask, go to the model whose key you added, so it can plan.
 - Your settings, notes and remembered tasks stay on your Mac, in the `.antdrive` folder in your
