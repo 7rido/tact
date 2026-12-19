@@ -9,7 +9,7 @@ Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$work/helper", "$work/home/.antdrive", $Out | Out-Null
 Copy-Item $Exe $work; Copy-Item $Helper "$work/helper/"; Copy-Item -Recurse $Page "$work/page"
 # The window, not the floating button only; no sounds; nothing to plan with.
-'{"ovpref": false, "speak": false, "sounds": false, "wake": false}' | Out-File -Encoding ascii "$work/home/.antdrive/prefs.json"
+'{"overlay": false, "speak": false, "sounds": false, "wake": false}' | Out-File -Encoding ascii "$work/home/.antdrive/prefs.json"
 $env:TACT_HOME = "$work/home"; $env:ANTDRIVE_NO_REFOCUS = "1"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 function Shot($name) {
@@ -22,7 +22,7 @@ $p = Start-Process -FilePath (Join-Path $work (Split-Path $Exe -Leaf)) -WorkingD
 Start-Sleep -Seconds 12; Shot "1-window.png"
 # A second Tact.exe start with the floating button instead of the window.
 Stop-Process -Id $p.Id -Force; Start-Sleep -Seconds 2
-'{"ovpref": true, "speak": false, "sounds": false, "wake": false}' | Out-File -Encoding ascii "$work/home/.antdrive/prefs.json"
+'{"overlay": true, "speak": false, "sounds": false, "wake": false}' | Out-File -Encoding ascii "$work/home/.antdrive/prefs.json"
 $p = Start-Process -FilePath (Join-Path $work (Split-Path $Exe -Leaf)) -WorkingDirectory $work -PassThru
 Start-Sleep -Seconds 12; Shot "2-button.png"
 Stop-Process -Id $p.Id -Force
