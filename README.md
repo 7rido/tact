@@ -83,7 +83,7 @@ mute, remembered tasks, or hiding it in the menu bar.
 
 Right after Tact replies you can carry on without "Hey Tact" for about 25 seconds ("and the other one", "do it
 again"). When Tact needs your permission (sending, deleting, submitting), it asks out loud: say "do it" or
-"cancel". Anything that costs money needs "yes, pay it". Escape twice, or "stop", stops anything.
+"cancel". Anything that costs money needs "yes, pay it". Escape in Tact's window, Escape twice anywhere, or "stop", stops anything.
 
 <p align="center">
   <img src="app/images/ask.gif" width="379" alt="Tact asks before moving notes.txt to the Trash; the answer &quot;do it&quot; is said out loud, and it finishes.">

@@ -45,8 +45,8 @@ SET UP (about five minutes)
    works, type:  run self-test   (about four minutes, hands off).
 
 GOOD TO KNOW
-- Escape twice stops whatever it is doing. Moving the mouse yourself
-  stops it too.
+- Escape in Tact's window, or Escape twice anywhere, stops whatever
+  it is doing. Moving the mouse yourself stops it too.
 - Closing the window doesn't quit Tact: it stays as a small floating
   button and a "Tact" item in the menu bar. Quit it from there.
 - What Tact sees on your screen, and what you ask, go to the provider
