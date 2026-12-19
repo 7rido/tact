@@ -6,11 +6,12 @@ set -eu
 cd "$(dirname "$0")"
 HELPER="$PWD/.build/stage/Antdrive Helper.app"
 [ -d "$HELPER" ] || { echo "run ./build.sh first" >&2; exit 1; }
-swift build -c release --product tact
+swift build -c release --product tact -Xswiftc -file-prefix-map -Xswiftc "$(cd .. && pwd)=/tact"
 VERSION=$(sed -n 's/^let helperVersion = "\([0-9.]*\).*/\1/p' Sources/AntdriveHelper/Protocol.swift)
 APP="$PWD/.build/app/Tact.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp .build/release/tact "$APP/Contents/MacOS/tact"
+strip -S "$APP/Contents/MacOS/tact"
 cp ../app/index.html "$APP/Contents/Resources/index.html"
 [ -f "$PWD/.build/AppIcon.icns" ] && cp "$PWD/.build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R "$HELPER" "$APP/Contents/Helpers/Tact Helper.app"

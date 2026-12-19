@@ -19,6 +19,9 @@ cp -R "$SRC" "$TMP/Tact.app"
 codesign --verify --strict --deep "$TMP/Tact.app"
 ln -s /Applications "$TMP/Applications"
 cp ../dist-readme.txt "$TMP/Read me first.txt"
+# Nothing of the builder in the files: no home folder path, no user name.
+if grep -rlaF "$HOME" "$TMP" | grep -q .; then echo "NOT MADE: a file holds this Mac's home folder path:" >&2; grep -rlaF "$HOME" "$TMP" >&2; exit 1; fi
+if grep -rlaw "$(id -un)" "$TMP" | grep -q .; then echo "NOT MADE: a file holds this Mac's user name:" >&2; grep -rlaw "$(id -un)" "$TMP" >&2; exit 1; fi
 rm -f "$DMG"
 hdiutil create -volname "Tact" -srcfolder "$TMP" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
 echo "made $DMG ($(du -h "$DMG" | cut -f1))"
