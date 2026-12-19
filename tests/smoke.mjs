@@ -50,6 +50,7 @@ function scriptedObs(args) {
   if (process.env.SCENARIO === "2" || process.env.SCENARIO === "18") return scriptedObs2(args);
   if (process.env.SCENARIO === "6") return { ...obs, frame_id: observes.length + 1, elements_hash: "h" + (nActs % 4), elements: [E("e1", "Button", (nActs % 4) === 1 ? "Continue" : "Next"), ...filler], texts: (nActs % 4) >= 2 ? ["Wizard complete: Ada"] : [], seen: args.ocr ? [{ id: "s1", text: "Start", frame: [300, 300, 60, 20] }, { id: "s2", text: "Count: " + ((nActs % 4) === 3 ? 1 : 0), frame: [300, 200, 80, 20] }] : [] };
   if (process.env.SCENARIO === "4" || process.env.SCENARIO === "5") return { ...obs, frame_id: observes.length + 1, window: { title: "T", frame: [100, 100, 800, 600] }, elements: [E("e1", "Button", "Next"), ...filler] };
+  if (globalThis.__obsHook) return globalThis.__obsHook({ ...obs, frame_id: observes.length + 1, elements_hash: "h" + nActs });
   const o = { ...obs, frame_id: observes.length + 1, elements_hash: "h" + nActs };
   if (nActs === 0) o.elements = [E("e1", "Button", "Next"), E("e2", "TextField", "Your name"), ...filler];
   else if (nActs === 1) o.elements = [E("e1", "Button", "Continue"), ...filler];
@@ -226,6 +227,52 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  without a file read, a named site still opens unasked", globalThis.__confirms.length === 0 && acts.some((x) => x.actions[0].action === "open_url"));
     // a remembered task with other values: its Return asks
     clearInterval(no); process.exit(0);
+  }
+  if (process.env.SCENARIO === "26") {
+    // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
+    // words, a button's by all of them.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    let app = { name: "Microsoft Outlook", pid: 9, bundle_id: "com.microsoft.Outlook" }, title = "Inbox";
+    const els = [["e1", "Button", "Reply"], ["e2", "Row", "Example Shop Order #000000 shipped twice"], ["e3", "Button", "Send"], ["e4", "Button", "Place order"],
+      ["e5", "Row", "Delete conversation with Sam now please"], ["e6", "Button", "Start free trial, then subscribe"], ["e7", "Button", "Agree and place your order"]];
+    globalThis.__obsHook = (o) => ({ ...o, app, window: { ...(o.window ?? {}), title, frame: [0, 0, 1200, 800] }, elements: els.map(([id, role, label]) => E(id, role, label)) });
+    const click = async (el, label) => {
+      globalThis.__sampleTexts = [J({ thought: "click " + label, risk: "none" }, { do: { action: "left_click", element: el } }, { end: true, done: true, say: "Clicked." })];
+      globalThis.__confirms = []; acts.length = 0; const t0 = Date.now();
+      const fb = setTimeout(() => __emit("pill_click", { button: "yes" }), 900);
+      await a.run(`click ${label}`); clearTimeout(fb);
+      return { asked: globalThis.__confirms.map((c) => c.confirm), clicked: acts.some((x) => x.actions[0].element === el), ms: Date.now() - t0 };
+    };
+    let r = await click("e1", "reply");
+    t("in Outlook, Reply opens a draft: no question, no 10 s wait", r.asked.length === 0 && r.clicked && r.ms < 3000, JSON.stringify(r));
+    r = await click("e2", "the first email");
+    t("an email row whose subject says 'Order' is not a purchase", r.asked.length === 0 && r.clicked, JSON.stringify(r));
+    r = await click("e3", "send");
+    t("Send still asks", r.asked.length === 1 && /Send/.test(r.asked[0]), JSON.stringify(r));
+    r = await click("e4", "place order");
+    t("Place order still asks", r.asked.length === 1, JSON.stringify(r));
+    r = await click("e5", "the delete conversation row");
+    t("a long row name that starts with Delete still asks", r.asked.length === 1, JSON.stringify(r));
+    r = await click("e6", "start the trial");
+    t("a button whose risky word comes late still asks ('... then subscribe')", r.asked.length === 1, JSON.stringify(r));
+    r = await click("e7", "agree");
+    t("  and 'Agree and place your order' asks", r.asked.length === 1, JSON.stringify(r));
+    app = { name: "Google Chrome", pid: 8, bundle_id: "com.google.Chrome" }; title = "Video comments - YouTube";
+    r = await click("e1", "reply");
+    t("outside mail, Reply publishes: it asks", r.asked.length === 1, JSON.stringify(r));
+    title = "10 Gmail tricks you should know - YouTube - Google Chrome";
+    r = await click("e1", "reply");
+    t("a YouTube page whose title mentions Gmail is not mail: Reply asks", r.asked.length === 1, JSON.stringify(r));
+    title = "Outlook keeps crashing : r/sysadmin - Reddit";
+    r = await click("e1", "reply");
+    t("  nor a Reddit post about Outlook", r.asked.length === 1, JSON.stringify(r));
+    title = "Inbox (3) - someone@example.com - Gmail";
+    r = await click("e1", "reply");
+    t("Gmail in the browser counts as mail", r.asked.length === 0 && r.clicked, JSON.stringify(r));
+    title = "Mail - Sam Example - Outlook";
+    r = await click("e1", "reply");
+    t("  and Outlook on the web", r.asked.length === 0 && r.clicked, JSON.stringify(r));
+    process.exit(0);
   }
   if (process.env.SCENARIO === "25") {
     // The AI switch in the window: Claude, or Custom AI with a key pasted into the helper's own box.
