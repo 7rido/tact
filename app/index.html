@@ -4654,7 +4654,18 @@ helper.on("stt_partial", ({ text }) => {
 helper.on("stt_partial", () => { if (awake()) warmUp(); });
 helper.on("screen_changed", () => { warm.changedAt = now(); });
 helper.on("screen_settled", () => { warm.changedAt = Math.max(warm.changedAt, now() - 1); });
-$("cmd").addEventListener("input", () => { if ($("cmd").value.trim().length >= 3) warmUp(); });
+// Typed tasks are planned while you type, as spoken ones are while you talk: after a 0.7 s pause
+// with at least two words, the box's text is planned in the background (nothing runs), and Enter
+// uses that plan when the text is unchanged. (Voice fills the box without an input event.)
+let typedTimer = null;
+$("cmd").addEventListener("input", () => {
+  const v = $("cmd").value.trim();
+  if (v.length >= 3) warmUp();
+  clearTimeout(typedTimer);
+  if (spec?.typed && spec.text !== v) { spec.ctrl.abort(); spec = null; }
+  if (v.split(/\s+/).length >= 2 && !agent.running)
+    typedTimer = setTimeout(() => { if ($("cmd").value.trim() === v && !heardBuf && !agent.running) { speculate(v); if (spec) spec.typed = true; } }, 700);
+});
 helper.on("stt_state", ({ state }) => { if (state === "idle" && listening) setListening(false); });
 helper.on("stt_speech_start", () => { if (awake()) shutUp(); });
 helper.on("stt_partial", ({ text }) => { if (awake() && !WAKE_RE.test(text ?? "")) earlyLead(text); });
@@ -4858,7 +4869,11 @@ $("cmd").addEventListener("keydown", (e) => {
     if (typed.list.at(-1) !== t) typed.list.push(t);
     if (typed.list.length > 30) typed.list.shift();
     typed.at = -1;
-    agent.run(withPendingQuestion(t));
+    clearTimeout(typedTimer);
+    const task = withPendingQuestion(t), sp = spec?.typed ? spec : null;
+    if (sp) spec = null;
+    if (sp && sp.text === t && sp.task === task && sp.obs) agent.run(task, sp);
+    else { sp?.ctrl.abort(); agent.run(task); }
   } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.isComposing && !e.shiftKey && typed.list.length) {
     const up = e.key === "ArrowUp";
     if (typed.at === -1) { if (!up) return; typed.draft = box.value; typed.at = typed.list.length; }
