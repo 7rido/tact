@@ -1,0 +1,32 @@
+# Runs Tact's page tests against stand-ins on every pull request and on main.
+# Nothing here touches a real Mac session: the helper, Claude and the screen are all stand-ins.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  page:
+    runs-on: macos-latest   # run_smoke.sh uses zsh, as on the Mac it was written for
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests (voice answers, remembered tasks, schedules, wake phrase)
+        run: |
+          for t in tests/answer_test.mjs tests/recall_test.mjs tests/sched_test.mjs tests/wake_test.mjs; do
+            echo "== $t"; node "$t" || exit 1
+          done
+      - name: Smoke scenarios (tests/run_smoke.sh)
+        run: tests/run_smoke.sh
