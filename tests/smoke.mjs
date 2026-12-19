@@ -321,6 +321,32 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("typed tasks are kept in memory only, never in a settings file", !/example task/.test([...(globalThis.__files ?? new Map()).entries()].filter(([k]) => /prefs|providers/.test(k)).map(([, v]) => String(v)).join("")));
     process.exit(0);
   }
+  if (process.env.SCENARIO === "30") {
+    // "Put yourself on mute" and other loose ways to say it: Tact goes quiet, by the phrase or by the planner.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const started = () => (globalThis.__started ?? []).length, muted = () => (globalThis.__appended ?? []).filter((l) => /"voice: (you said mute|you asked me to be quiet)"/.test(l)).length;
+    const hear = async (text) => { __emit("stt_utterance", { text }); await sleep2(2300); while (a.running) await sleep2(50); await sleep2(100); };
+    await sleep2(300);
+    __emit("stt_utterance", { text: "Hey Tact" }); await sleep2(300);
+    let n0 = started(), q0 = muted();
+    __emit("stt_utterance", { text: "Okay, put yourself on mute." }); await sleep2(400);
+    t("'put yourself on mute' mutes Tact at once, with no model call", started() === n0 && muted() === q0 + 1, `${started() - n0} started, ${muted() - q0} muted`);
+    n0 = started();
+    await hear("and then the soup was too salty for everyone.");
+    t("  and then nothing heard without Hey Tact reaches the model", started() === n0);
+    __emit("stt_utterance", { text: "Hey Tact" }); await sleep2(300);
+    n0 = started(); q0 = muted(); const acts0 = sent.filter((c) => c === "act").length;
+    globalThis.__sampleTexts = [J({ thought: "they want me quiet", risk: "none" }, { do: { action: "quiet" } }, { end: true, done: true, say: "Okay, I'll stay quiet." })];
+    await hear("could you hush up for a little while, I'm on a call.");
+    t("a looser way: the planner's quiet step mutes Tact", started() === n0 + 1 && muted() === q0 + 1, `${started() - n0} started, ${muted() - q0} muted`);
+    t("  the quiet step never goes to the helper as a screen action", sent.filter((c) => c === "act").length === acts0);
+    n0 = started();
+    await hear("and then the soup was too salty for everyone.");
+    t("  and Tact stays quiet until Hey Tact", started() === n0);
+    t("the planner is told it can do this", prompts.some((p) => /\{"do":\{"action":"quiet"\}\}/.test(p)));
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.

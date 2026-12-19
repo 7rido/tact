@@ -2365,7 +2365,10 @@ beside it and a reply bubble above it. You CAN change how big you are, so never 
 - Use it when the user means YOUR text, button, pill, icon, dot or size ("I can't read you", "you're in my way, get smaller").
   When they mean the text in an app or a document, act in that app as usual.
 - When they don't say which part or which way, and the conversation doesn't tell, ask once.
-- It needs no "check" and no screenshot. Do it and set done true; the user is told exactly what changed.`; };
+- It needs no "check" and no screenshot. Do it and set done true; the user is told exactly what changed.
+You CAN stop listening too, so never say you can't mute or switch yourself off: {"do":{"action":"quiet"}} stops
+listening until the user wakes you with the wake phrase again (with the wake phrase off, it turns your microphone off). Use it when
+they want YOU quiet, muted or off for now; when they mean the Mac's sound, mute the Mac as usual.`; };
 const applyA11y = () => helper.call("settings", { high_contrast: $("contrast").checked, pill_dwell_ms: Number($("dwell").value) }).then(applyLook).catch(() => {});
 applyA11y();
 $("pillscale").oninput = $("textscale").oninput = () => {
@@ -2683,6 +2686,7 @@ const agent = {
       let a = { ...st.do };
       if (a.action === "wait_for") { if (!(await this.waitFor(a)).ok) return false; continue; }
       if (a.action === "appearance") { if (!setLook(lookOf(a))) return false; m.steps++; continue; }
+      if (a.action === "quiet") { goQuiet("you asked me to be quiet"); m.steps++; continue; }
       if (a.action === "files") return false; // never remembered, never replayed
       if (a.action === "open_app" && macro.shown) { const o = await observe({ image: false }); if (o.app?.name === a.name) continue; }
       if (a.action === "user_turn") throw new StopTask(a.text || "This part is yours. Tell me to go on when it's done.");
@@ -3290,6 +3294,11 @@ const agent = {
           // anywhere (they land wherever focus is); clicks on listed elements find their target.
           if (pendingCheck && (["key", "type", "set_value", "fill"].includes(a.action) && !a.element || isLoad(a, planObs.app?.name))) {
             if (!(await settleCheck())) return;
+          }
+          if (a.action === "quiet") { // the planner's way to "mute yourself": as if the user had said "mute"
+            goQuiet("you asked me to be quiet"); await logAction({ quiet: true });
+            m.steps++; if (m.firstActionAt == null) m.firstActionAt = now() - m.start;
+            trace.push({ do: a }); history.push("- quiet ok: not listening until the wake phrase"); return;
           }
           if (a.action === "appearance") {
             const said = setLook(lookOf(a));
@@ -4514,7 +4523,9 @@ const wakeRest = (m) => (m[1] ?? m[2] ?? "").trim();
 // "Uh, mute." is "mute": sounds and little words at the start are dropped before the voice commands are matched.
 const LEADING_FILLERS = /^(?:(?:uh+|um+|er+|erm|hmm+|so|oh|well|and|yeah|ok|okay|alright|now|just)[\s,.!…]+)+/i;
 const LEADING_SOUNDS = /^(?:(?:uh+|um+|er+|erm|hmm+|oh|so|well|and)[\s,.!…]+)+/i; // (keeps "okay", which can start "Okay Tact")
-const MUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*$/i;
+// Loose ways to say it count too (owner's Mac, 19 Dec: "put yourself on mute" got "I can't mute
+// just myself"). Only phrasings about Tact itself: "can you mute?" is about the Mac's sound.
+const MUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*|(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:just\s+)?(?:mute yourself|(?:put|set) yourself (?:on|to) mute|go on mute|go quiet|stay quiet|keep quiet|be quiet|stop listening(?: to me)?|turn yourself off|switch yourself off|turn (?:off )?your (?:mic|microphone)(?: off)?|turn off your (?:mic|microphone))(?:[\s,]+(?:please|now|for now|for a (?:bit|while|minute)|tact))*[\s.!?]*)$/i;
 const UNMUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:unmute|wake up|start listening|listen)(?:[\s,]+(?:please|now|tact))*[\s.!]*$/i;
 const waiting = () => !!(confirmResolve || countdownState || sendState);
 // ---- Your own "Hey Tact": the recogniser hears the short name differently for each voice ("Hey,
