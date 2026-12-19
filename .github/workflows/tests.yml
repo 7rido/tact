@@ -44,3 +44,18 @@ jobs:
         run: |
           swift --version
           swift build -c release
+      - name: Put Tact.app together (ad-hoc signed, not installed)
+        working-directory: antdrive-helper-swift
+        shell: bash
+        env:
+          ANTDRIVE_NO_INSTALL: "1"
+        run: ./build.sh && ./build-app.sh
+      - name: Tact.app end to end (stand-in home and Claude API; size and file steps only)
+        shell: bash
+        run: python3 tests/run_tactapp.py antdrive-helper-swift/.build/app/Tact.app "$RUNNER_TEMP/tactapp"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tactapp-logs
+          path: ${{ runner.temp }}/tactapp/home/Library/Logs/Antdrive/
+          if-no-files-found: ignore
