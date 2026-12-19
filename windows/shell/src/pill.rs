@@ -460,7 +460,8 @@ pub fn style_window(win: &Window) {
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize);
-        let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+        // (ANTDRIVE_HL_CAPTURABLE=1, as for the marks window: a test's own screen pictures may show it)
+        if std::env::var("ANTDRIVE_HL_CAPTURABLE").as_deref() != Ok("1") { let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE); }
     }
 }
 #[cfg(not(windows))]
