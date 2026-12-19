@@ -3226,7 +3226,7 @@ const agent = {
         if (clip) m.videoS = Math.round(((m.videoS ?? 0) + clip.seconds) * 10) / 10;
 
         // Planned while the user was still finishing the sentence: reuse that plan (and its look).
-        const useSpec = spec && m.plans === 0 && !m.macro && !m.tactic && trace.length === 0 && !imageBlob;
+        const useSpec = spec && m.plans === 0 && !m.macro && !m.tactic && trace.length === 0 && (!imageBlob || !!spec.image);
         const planObs = useSpec ? spec.obs : obs;
         let header = { risk: "none" }, end = null, failed = null, stepNo = 0;
         let cut = false;      // a file step brought something to read: plan again with it
@@ -4757,6 +4757,13 @@ helper.on("stt_speech_start", () => { if (heardTimer) scheduleHeard(1600); });
 // (nothing runs). If the user then stops talking with the same words, that plan is used and
 // the model's time overlaps the pause; if they say more, it is thrown away.
 let spec = null;
+// What a task's first plan decides about a picture (see agent.run), from the screen's text alone.
+function firstPlanWantsImage(task, obs) {
+  const knownSpot = spotsNamedIn(task, obs);
+  const readable = seenLines(obs).length >= 4 && !VISUAL_TASK.test(task) && !visualFirst(obs);
+  return (obs.elements.length < MIN_ELEMENTS_TEXT_ONLY && !readable && !knownSpot) || visualFirst(obs) ||
+    VISUAL_TASK.test(task) || (imageFirst(imgKey(obs)) && !knownSpot);
+}
 function speculate(text) {
   spec?.ctrl.abort(); spec = null;
   // An answer to Tact's question is planned ahead too, as the answer it is (owner's logs, 18-19 Dec:
@@ -4768,8 +4775,17 @@ function speculate(text) {
   const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {
     s.obs = await observe({ image: false });
-    if (s.obs.elements.length < MIN_ELEMENTS_TEXT_ONLY) throw new Error("needs a screenshot");
-    await planStream({ task: s.task, history: [], obs: s.obs, imageBlob: null, signal: s.ctrl.signal, quick: s.quick,
+    // Where the task's first plan will want a picture (an app or site that needed one before, a
+    // visual task, a screen with little text), the plan made while the user talks takes it too, so
+    // it can be used (owner's logs, 18-19 Dec: 65 of 68 such plans went unused for want of one).
+    let imageBlob = null;
+    if (CAN_SEE && CAN_SEND_IMAGES() && firstPlanWantsImage(s.task, s.obs)) {
+      s.obs = await observe({ image: true, ocr: ocrFor(s.obs) });
+      imageBlob = s.obs.image?.path ? await fileBlob(s.obs.image.path) : null;
+      if (imageBlob) s.image = true;
+    }
+    if (!imageBlob && s.obs.elements.length < MIN_ELEMENTS_TEXT_ONLY) throw new Error("needs a screenshot");
+    await planStream({ task: s.task, history: [], obs: s.obs, imageBlob, signal: s.ctrl.signal, quick: s.quick,
       onLine: (l) => (s.sink ? s.sink(l) : s.lines.push(l)) });
   })();
   s.done.catch(() => {});
