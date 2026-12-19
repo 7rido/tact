@@ -22,6 +22,9 @@
 </script>
 <style>
   :root { color-scheme: light dark; font: 13px/1.4 -apple-system, system-ui, sans-serif; }
+  /* An element marked hidden stays hidden even when its class sets a display (".row" is flex): the
+     "Another provider…" form showed all the time (seen in a picture of Tact.exe on Windows, 19 Dec). */
+  [hidden] { display: none !important; }
   body { margin: 0; padding: 12px 14px; }
   header { display: flex; gap: 8px; align-items: center; app-region: drag; }
   header > * { app-region: no-drag; }
