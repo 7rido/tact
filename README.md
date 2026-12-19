@@ -20,9 +20,10 @@ which opens only for people it has been shared with.
 **[Latest release](https://github.com/7rido/tact/releases/latest)**:
 
 - **Mac**: `Tact-…-mac.dmg`. Open it, drag Tact into Applications, then follow the steps below.
-- **Windows** (untested): `Tact-…-windows-untested.zip`, a first build for Windows 10/11 that has
-  not run on a real PC yet. Start with `look-only-check.ps1` from the zip, which only looks at the
-  screen, and open an issue with its result.
+- **Windows** (tested on GitHub's Windows machines, not yet on a real PC): the `Tact-…-windows….zip`
+  file, a first build for Windows 10/11. Its code is built and tested on GitHub's Windows machines,
+  but it hasn't been tried on a real PC yet. Start with `look-only-check.ps1` from the zip, which only
+  looks at the screen, and open an issue with its result.
 
 The Mac app is signed with a home-made certificate, not by Apple, so the first start needs
 **Open Anyway** (step 2 below). Each release lists SHA-256 checksums of its files.
