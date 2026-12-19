@@ -4866,7 +4866,17 @@ $("cmd").addEventListener("keydown", (e) => {
     typed.at = Math.max(0, typed.at + (up ? -1 : 1));
     if (typed.at >= typed.list.length) { typed.at = -1; box.value = typed.draft; } else box.value = typed.list[typed.at];
     box.setSelectionRange?.(box.value.length, box.value.length);
+  } else if (e.key === "Escape" && !e.isComposing && !agent.running && box.value && !$("confirm").classList.contains("show")) {
+    e.preventDefault(); box.value = ""; typed.at = -1; // Escape with nothing running clears the box
   }
+});
+// Escape in Tact's window stops a running task, as the Stop button does. Left alone: while an input
+// method is composing, while the confirmation card asks (Escape never answers it), and in other text fields.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.isComposing || $("confirm").classList.contains("show") || !agent.running) return;
+  const f = document.activeElement;
+  if (f && f !== $("cmd") && (/^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName) || f.isContentEditable === true)) return;
+  e.preventDefault(); agent.stop("Stopped: you pressed Escape.");
 });
 // With the wake phrase on and the microphone already allowed, Tact listens for "Hey Tact" from the start.
 if (WAKE() && hello.permissions?.microphone === true && !selfTest.running) {

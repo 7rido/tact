@@ -26,7 +26,7 @@ const tier = { id: "tier", options: [["quick", "Fast"], ["default", "Smart"], ["
   appendChild(g) { this.groups.push(g); g.parent = this; this.options.push(...g.children); } };
 els.set("tier", tier);
 const mkGroup = () => ({ label: "", dataset: {}, children: [], appendChild(o) { this.children.push(o); }, remove() { const p = this.parent; if (!p) return; p.groups = p.groups.filter((x) => x !== this); p.options = p.options.filter((o) => !this.children.includes(o)); } });
-globalThis.document = { getElementById: el, createElement: (t) => t === "optgroup" ? mkGroup() : t === "option" ? { value: "", textContent: "" } : el("new:" + t + Math.random()), querySelector: (q) => el("q:" + q), querySelectorAll: () => [], addEventListener() {}, body: el("body"), documentElement: el("html"), hidden: false, title: "" };
+globalThis.document = { getElementById: el, createElement: (t) => t === "optgroup" ? mkGroup() : t === "option" ? { value: "", textContent: "" } : el("new:" + t + Math.random()), querySelector: (q) => el("q:" + q), querySelectorAll: () => [], addEventListener(type, fn) { ((globalThis.document.__on ??= {})[type] ??= []).push(fn); }, body: el("body"), documentElement: el("html"), hidden: false, title: "" };
 globalThis.window = globalThis; globalThis.addEventListener = () => {}; globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 globalThis.localStorage = { getItem: () => null, setItem() {} }; globalThis.requestAnimationFrame = () => 0;
 if (!globalThis.navigator) globalThis.navigator = {}; 
@@ -323,6 +323,55 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("Up while an input method is composing is left alone", !key("ArrowUp", { isComposing: true }) && box.value === "");
     t("Shift-Up is left alone (selects text)", !key("ArrowUp", { shiftKey: true }) && box.value === "");
     t("typed tasks are kept in memory only, never in a settings file", !/example task/.test([...(globalThis.__files ?? new Map()).entries()].filter(([k]) => /prefs|providers/.test(k)).map(([, v]) => String(v)).join("")));
+    process.exit(0);
+  }
+  if (process.env.SCENARIO === "32") {
+    // Escape in Tact's window: it stops a running task like the Stop button, clears the idle task box, and
+    // leaves alone the confirmation card, an input method that is composing, and other text fields.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const box = document.getElementById("cmd");
+    // A key goes to the focused element's listeners, then bubbles up to the page's (the stand-ins don't bubble).
+    const esc = (more = {}) => { let stopped = false; const e = { key: "Escape", target: document.activeElement, isComposing: false, shiftKey: false, preventDefault() { stopped = true; }, ...more };
+      if (e.target === box) for (const f of box.__on?.keydown ?? []) f(e);
+      for (const f of document.__on?.keydown ?? []) f(e); return stopped; };
+    const going = () => a.running === true && !a.stopReason && !a.ctrl?.signal?.aborted; // running, and not told to stop
+    const finish = async (run) => { await Promise.race([run, sleep2(5000)]); if (a.running) { a.stop("Stopped by the test."); await run; } };
+    document.activeElement = box;
+    // (a) a task running: Escape stops it
+    nActs = 0; globalThis.__sampleTexts = [J({ thought: "slow", risk: "none" }, { do: { action: "wait_for", text: "Something that never shows", timeout: 3 } }, { end: true, done: true, say: "Waited." })];
+    let run = a.run("wait a moment for the made-up page"); await sleep2(400);
+    t("a task is running", a.running === true);
+    box.value = "a made-up next task";
+    esc({ isComposing: true }); await sleep2(100);
+    t("Escape while an input method is composing doesn't stop the task", going() && box.value === "a made-up next task");
+    document.activeElement = { tagName: "INPUT", id: "a-made-up-field" };
+    esc(); await sleep2(100);
+    t("Escape in another text field doesn't stop the task", going(), a.stopReason);
+    document.activeElement = box;
+    const pressed = esc(); await finish(run);
+    t("Escape while a task runs stops it, like Stop", pressed && /^Stopped: you pressed Escape/.test(a.lastSay ?? ""), a.lastSay);
+    t("  …and leaves what was typed meanwhile in the box", box.value === "a made-up next task", box.value);
+    // (b) nothing running: Escape clears the box
+    box.value = "a made-up half-typed task";
+    esc({ isComposing: true });
+    t("Escape while composing leaves the idle box alone", box.value === "a made-up half-typed task");
+    t("Escape with text in the idle box clears it", esc() && box.value === "", box.value);
+    t("Escape with an empty idle box does nothing", !esc() && box.value === "" && !a.running);
+    // (c) the confirmation card: Escape neither answers it nor stops the task
+    const cls = new Set(), confirmEl = document.getElementById("confirm");
+    confirmEl.classList = { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c), toggle: (c, on) => ((on ?? !cls.has(c)) ? cls.add(c) : cls.delete(c)) };
+    globalThis.__confirms = []; acts.length = 0;
+    globalThis.__sampleTexts = [J({ thought: "delete the word", risk: "none" }, { do: { action: "key", text: "cmd+backspace" } }, { end: true, done: true, say: "Deleted." })];
+    run = a.run("delete the last word of the made-up note");
+    for (let i = 0; i < 60 && !cls.has("show"); i++) await sleep2(50);
+    t("a delete asks first (the card shows)", cls.has("show"));
+    box.value = "a made-up note";
+    esc(); await sleep2(300);
+    t("Escape while the card shows leaves it showing, unanswered", cls.has("show") && globalThis.__confirms.length === 0, JSON.stringify(globalThis.__confirms));
+    t("  …and doesn't clear the box or stop the task", going() && box.value === "a made-up note", `${a.stopReason} | ${box.value}`);
+    document.getElementById("confirm-no").onclick?.(); await finish(run);
+    t("  …the card's own No still answers it, and the task ends on that No, not stopped", !cls.has("show") && globalThis.__confirms.length === 1 && !globalThis.__confirms[0].approved && !acts.some((x) => x.actions[0].action === "key") && !/^Stopped/.test(a.lastSay ?? ""), a.lastSay + " | " + JSON.stringify(globalThis.__confirms));
     process.exit(0);
   }
   if (process.env.SCENARIO === "30") {
