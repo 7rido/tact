@@ -10,7 +10,8 @@ New-Item -ItemType Directory -Force -Path "$work/helper", "$work/home/.antdrive"
 Copy-Item $Exe $work; Copy-Item $Helper "$work/helper/"; Copy-Item -Recurse $Page "$work/page"
 # The window, not the floating button only; no sounds; nothing to plan with.
 '{"overlay": false, "speak": false, "sounds": false, "wake": false}' | Out-File -Encoding ascii "$work/home/.antdrive/prefs.json"
-$env:TACT_HOME = "$work/home"; $env:ANTDRIVE_NO_REFOCUS = "1"; $env:TACT_PILL_LOG = Join-Path $Out "pill.jsonl"
+# ANTDRIVE_HL_CAPTURABLE: the button and the marks are normally left out of screen pictures (Tact's own too).
+$env:TACT_HOME = "$work/home"; $env:ANTDRIVE_NO_REFOCUS = "1"; $env:ANTDRIVE_HL_CAPTURABLE = "1"; $env:TACT_PILL_LOG = Join-Path $Out "pill.jsonl"
 # Every top-level window of a process: class, title, visible, where (to find the floating button).
 Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
