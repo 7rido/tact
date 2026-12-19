@@ -12,7 +12,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static CANCELLED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -64,8 +64,15 @@ pub fn start(id: u64, args: Value) {
     });
 }
 
+/// One agent for every call: ureq keeps finished connections in its pool, so later plans reuse the
+/// connection to the provider instead of a new DNS, TCP and TLS setup each time. Redirects are never
+/// followed. A clone shares the same pool. (ureq only pools a connection whose answer was read to
+/// its end: Claude's stream is; a chat-completions stream left at "[DONE]" closes as before.)
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(180)).build()
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(180)).build()
+    }).clone()
 }
 
 fn own_file(p: &str) -> Result<Vec<u8>, String> {
