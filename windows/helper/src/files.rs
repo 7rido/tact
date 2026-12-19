@@ -874,7 +874,8 @@ mod tests {
         let d = run(&f, json!({ "op": "write", "path": "~/Documents/Notes/hello.txt", "text": "grey heron", "overwrite": true, "dry": true })).unwrap();
         assert_eq!(d["would"], json!("replace"));
         run(&f, json!({ "op": "write", "path": "~/Documents/Notes/hello.txt", "text": "grey heron", "overwrite": true })).unwrap();
-        assert_eq!(fs::read_dir(root.join("bin")).unwrap().count(), 1, "the old version went to the bin");
+        // (on Windows the old version goes to the real Recycle Bin, which the test can't count)
+        if cfg!(not(windows)) { assert_eq!(fs::read_dir(root.join("bin")).unwrap().count(), 1, "the old version went to the bin"); }
         let r = run(&f, json!({ "op": "read", "path": "~/Documents/Notes/hello.txt" })).unwrap();
         assert_eq!(r["text"], json!("grey heron"));
         run(&f, json!({ "op": "mkdir", "path": "~/Documents/Sorted" })).unwrap();
