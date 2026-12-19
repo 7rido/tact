@@ -22,6 +22,9 @@
 </script>
 <style>
   :root { color-scheme: light dark; font: 13px/1.4 -apple-system, system-ui, sans-serif; }
+  /* An element marked hidden stays hidden even when its class sets a display (".row" is flex): the
+     "Another provider…" form showed all the time (seen in a picture of Tact.exe on Windows, 19 Dec). */
+  [hidden] { display: none !important; }
   body { margin: 0; padding: 12px 14px; }
   header { display: flex; gap: 8px; align-items: center; app-region: drag; }
   header > * { app-region: no-drag; }
@@ -1401,6 +1404,27 @@ const titleCase = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
 
 // ------------------------------------------------------------------ safety gate
 const RISKY_LABEL = /\b(send|post|reply|tweet|publish|delete|remove|trash|erase|empty|buy|purchase|order|pay|checkout|subscribe|submit|confirm|transfer|sign|share)\b/i;
+// Whether CLICKING something with this name needs an OK. What made an email row ask as if it cost
+// money (19 Dec) was that it is a row, holding a whole subject line: for rows, cells, text, links and
+// headings with a long name only the first words count. Buttons, menu items and names of unknown role
+// (read off the pixels, or a target_label) keep the full test: "Agree and place your order" asks.
+// Reply / Reply all / Forward only open a draft in a MAIL app or webmail; elsewhere (X, YouTube,
+// Reddit, LinkedIn, forums) Reply publishes, so it still asks and still gets the undo countdown.
+const CONTAINER_ROLE = /^(ax)?(row|cell|statictext|text|link|heading|outlinerow|listitem)$/i;
+function mailContext(obs) {
+  const app = String(obs?.app?.name ?? ""), title = String(obs?.window?.title ?? "");
+  return /^(mail|microsoft outlook|outlook|spark|spark desktop|airmail|mimestream|superhuman|thunderbird)$/i.test(app)
+    // Webmail by the SITE, the title's last part ("Inbox - Gmail"), never a word anywhere in it:
+    // "10 Gmail tricks - YouTube" is YouTube, where Reply posts.
+    || (/safari|chrome|firefox|arc|edge|brave|opera|orion/i.test(app) && /^(outlook|gmail|proton ?mail|yahoo mail|icloud mail|fastmail)$/i.test(siteName(title)));
+}
+function riskyClickLabel(label, role = "", obs = null) {
+  const t = String(label ?? "").trim();
+  if (!t) return false;
+  if (/^(reply|reply all|reply to all|forward)$/i.test(t) && mailContext(obs)) return false;
+  const w = t.split(/\s+/);
+  return RISKY_LABEL.test(CONTAINER_ROLE.test(String(role ?? "")) && w.length > 4 ? w.slice(0, 2).join(" ") : t);
+}
 // Send shortcuts too: Mail cmd+shift+d, Messages/Slack/Outlook cmd+return, Gmail cmd+enter.
 const RISKY_KEYS = /^(cmd\+(enter|return|backspace|delete)|cmd\+shift\+(delete|d|enter|return)|shift\+cmd\+(delete|d|enter|return)|cmd\+(option|alt)\+backspace)$/i;
 
@@ -1426,11 +1450,11 @@ function stepRisk(a, planObs, planRisk, task = "") {
     if (/click$/.test(a.action) && !a.element && Array.isArray(a.point) && !a.target_label && !learnedSpotAt(a.point, planObs)) return "click at a spot that has no name";
   }
   const el = a.element && planObs?.elements.find((e) => e.id === a.element);
-  if (/click$/.test(a.action) && el && RISKY_LABEL.test(el.label)) return `click "${el.label}"`;
+  if (/click$/.test(a.action) && el && riskyClickLabel(el.label, el.role, planObs)) return `click "${el.label}"`;
   // A target named another way: a line read from the pixels ("s7"), or one to be found by name.
   const named = (a.element && /^s\d+$/.test(a.element) ? planObs?.seen?.find((w) => w.id === a.element)?.text : null)
     ?? a.target_label ?? a.label ?? (a.find != null ? findSpec(a.find)?.shown : null);
-  if (/click$/.test(a.action) && named && RISKY_LABEL.test(named)) return `click "${String(named).slice(0, 60)}"`;
+  if (/click$/.test(a.action) && named && riskyClickLabel(named, "", planObs)) return `click "${String(named).slice(0, 60)}"`;
   // Drags that move, delete or send things: name what moves and where.
   if (a.action === "left_click_drag" || (a.action === "stroke" && /finder/i.test(planObs?.app?.name ?? ""))) {
     const from = a.start_element && planObs?.elements.find((e) => e.id === a.start_element);
@@ -2827,7 +2851,8 @@ const agent = {
       await logAction({ confirm: risk, approved: ok, ...(useCountdown ? { countdown: true } : {}) });
       if (!ok) throw new StopTask("Okay, I didn't do that.");
       // Sending can't be taken back: after the OK, 10 s with Undo on the button first.
-      if (sendKey || /\bsend\b|post|reply|tweet|publish|message field/i.test(risk) || planRisk === "send") { await sendCountdown(10); m.sent = true; }
+      // (Reply in a mail app never gets here: it opens a draft and doesn't ask. Elsewhere it publishes.)
+      if (sendKey || /\bsend\b|\bpost\b|reply|tweet|publish|message field/i.test(risk) || planRisk === "send") { await sendCountdown(10); m.sent = true; }
       await helper.call("guard", { armed: true });
     }
     // Already done while the user was still talking (same app or site): don't do it twice.
