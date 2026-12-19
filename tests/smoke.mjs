@@ -255,13 +255,16 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     process.exit(0);
   }
   if (process.env.SCENARIO === "28") {
-    // Speech heard without "Hey Tact" that Tact can't make out (a video, people nearby): no spoken
-    // question, no answer awaited, back to waiting for "Hey Tact". After "Hey Tact", as before.
+    // Words heard without "Hey Tact" that Tact can't make out. Mid-conversation (right after a
+    // command it carried out, or a request that began with "Hey Tact") they are most likely the
+    // user's own: the reply is spoken and its question takes the answer. After a turn that was
+    // neither (a video, people nearby): not spoken, no answer awaited. Either way it keeps listening.
     const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
     const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
     document.getElementById("voice").checked = true;
     const spoken = () => sent.filter((c) => c === "speak").length, started = () => (globalThis.__started ?? []).length;
-    const reply = (say) => { globalThis.__sampleTexts = [J({ thought: "talk", risk: "none" }, { end: true, done: true, say })]; };
+    const lastTask = () => (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    const reply = (say, steps = false) => { globalThis.__sampleTexts = [J({ thought: "go", risk: "none" }, ...(steps ? [{ do: { action: "left_click", element: "e1" } }] : []), { end: true, done: true, say })]; };
     const hear = async (text) => { __emit("stt_utterance", { text }); await sleep2(2300); while (a.running) await sleep2(50); await sleep2(100); };
     const lastLog = () => JSON.parse([...(globalThis.__appended ?? [])].reverse().find((l) => /"metrics"/.test(l)) ?? "{}");
     await sleep2(300);
@@ -269,27 +272,28 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     reply("Sorry, I didn't catch that. What would you like me to do?");
     await hear("Hey Tact, um the blue one");
     t("after Hey Tact, a reply that didn't catch it is spoken as before", started() === n0 + 1 && spoken() === s0 + 1 && !lastLog().metrics?.unheard, `${started() - n0} started, ${spoken() - s0} spoken`);
+    s0 = spoken();
+    reply("I didn't catch that. Did you mean the red example browser or the blue one?");
+    await hear("you.. open the example browser.");
+    t("mid-conversation (the turn before began with Hey Tact), a misheard follow-up's question is spoken", spoken() === s0 + 1 && !lastLog().metrics?.unheard, `${spoken() - s0} spoken`);
+    reply("Opened the blue example browser.", true);
+    await hear("The blue one.");
+    t("  and the user's answer is taken as the answer to it", /You asked: "I didn't catch that\. Did you mean the red example browser/.test(lastTask()), JSON.stringify(lastTask()).slice(0, 90));
+    s0 = spoken();
+    reply("I couldn't make that out. Which page do you mean?");
+    await hear("and the, um, page there.");
+    t("right after a command Tact carried out, the same: spoken, as before", spoken() === s0 + 1 && !lastLog().metrics?.unheard, `${spoken() - s0} spoken`);
+    reply("It is three in the afternoon.");
+    await hear("and what time is it now?");
     s0 = spoken(); n0 = started();
     reply("I only caught 'sideways'. What should I do?");
     await hear("and then it all went sideways at the market.");
-    t("a follow-up heard without Hey Tact still goes to the model (the window after a reply)", started() === n0 + 1, `${started() - n0} started`);
+    t("after a turn that was neither, a follow-up heard without Hey Tact still goes to the model", started() === n0 + 1, `${started() - n0} started`);
     t("  its 'only caught' reply is not spoken, and the log marks it unheard", spoken() === s0 && lastLog().metrics?.unheard === true, `${spoken() - s0} spoken`);
-    n0 = started();
-    await hear("and the weather was lovely the whole week.");
-    t("  then Tact waits for Hey Tact: the next stray sentence never reaches the model", started() === n0, `${started() - n0} started`);
-    s0 = spoken(); n0 = started();
-    reply("Opened the example notes.");
-    await hear("Hey Tact, open the example notes.");
-    const last = (globalThis.__started ?? []).slice(-1)[0] ?? "";
-    t("Hey Tact works again, and the stray question isn't glued on as an answer", started() === n0 + 1 && !/You asked/.test(last) && spoken() === s0 + 1, JSON.stringify(last).slice(0, 80));
-    s0 = spoken(); n0 = started();
-    reply("It is three in the afternoon.");
-    await hear("and what time is it now?");
-    t("a follow-up without Hey Tact that gets a real answer: spoken, as before", started() === n0 + 1 && spoken() === s0 + 1 && !lastLog().metrics?.unheard);
-    n0 = started();
-    reply("Today is Saturday.");
-    await hear("and what day is it today?");
-    t("  and Tact stays listening for the next follow-up", started() === n0 + 1);
+    n0 = started(); s0 = spoken();
+    reply("Okay, opening the example notes.");
+    await hear("and now open the example notes.");
+    t("  Tact keeps listening: the next words reach the model, with no stale question glued on", started() === n0 + 1 && !/You asked/.test(lastTask()) && spoken() === s0 + 1, JSON.stringify(lastTask()).slice(0, 80));
     s0 = spoken();
     reply("Sorry, I didn't catch that. What would you like me to do?");
     await a.run("zzq made-up typed words"); await sleep2(200);
@@ -394,6 +398,28 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     await hear("and then the soup was too salty for everyone.");
     t("  and Tact stays quiet until Hey Tact", started() === n0);
     t("the planner is told it can do this", prompts.some((p) => /\{"do":\{"action":"quiet"\}\}/.test(p)));
+    process.exit(0);
+  }
+  if (process.env.SCENARIO === "31") {
+    // An answer to Tact's question is planned while the user is still talking, as that answer.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const logs = () => (globalThis.__appended ?? []).join("\n");
+    await sleep2(300);
+    const ask = J({ thought: "ask which", risk: "none" }, { end: true, done: true, say: "Which example list do you mean, the red one or the blue one?" });
+    globalThis.__sampleTexts = [ask, ask]; // the quick start's fast model passes a plan with no steps on to the picked one
+    await a.run("open the example list"); await sleep2(200);
+    const p0 = prompts.length, a0 = acts.length;
+    globalThis.__sampleTexts = [J({ thought: "the blue one", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Opened the blue list." })];
+    __emit("stt_partial", { text: "the blue one" }); __emit("stt_utterance", { text: "The blue one please." });
+    await sleep2(150);
+    const ahead = prompts.slice(p0).filter((p) => !/A Mac agent says/.test(p));
+    t("the answer is planned while the user is still talking", ahead.length === 1 && /You asked: "Which example list/.test(ahead[0]) && /The user answered: "The blue one please\."/.test(ahead[0]), `${ahead.length} plan(s) so far`);
+    await sleep2(1500); while (a.running) await sleep2(50); await sleep2(100);
+    const started = (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    t("  and that plan is the one used: one plan, no second call", /using the plan made while you talked/.test(logs()) && prompts.slice(p0).filter((p) => !/A Mac agent says/.test(p)).length === 1, `${prompts.slice(p0).length} call(s)`);
+    t("  the task is the answer to the question, as before", /^open the example list\n\(You asked: "Which example list/.test(started), JSON.stringify(started).slice(0, 90));
+    t("  and its step ran", acts.length === a0 + 1, `${acts.length - a0} action(s)`);
     process.exit(0);
   }
   if (process.env.SCENARIO === "26") {
