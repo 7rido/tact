@@ -10,7 +10,29 @@ New-Item -ItemType Directory -Force -Path "$work/helper", "$work/home/.antdrive"
 Copy-Item $Exe $work; Copy-Item $Helper "$work/helper/"; Copy-Item -Recurse $Page "$work/page"
 # The window, not the floating button only; no sounds; nothing to plan with.
 '{"overlay": false, "speak": false, "sounds": false, "wake": false}' | Out-File -Encoding ascii "$work/home/.antdrive/prefs.json"
-$env:TACT_HOME = "$work/home"; $env:ANTDRIVE_NO_REFOCUS = "1"
+$env:TACT_HOME = "$work/home"; $env:ANTDRIVE_NO_REFOCUS = "1"; $env:TACT_PILL_LOG = Join-Path $Out "pill.jsonl"
+# Every top-level window of a process: class, title, visible, where (to find the floating button).
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
+public static class Wins {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  public struct RECT { public int L, T, R, B; }
+  public static List<string> Of(uint want) {
+    var o = new List<string>();
+    EnumWindows((h, l) => { uint pid; GetWindowThreadProcessId(h, out pid); if (pid == want) {
+      var c = new StringBuilder(256); GetClassName(h, c, 256); var t = new StringBuilder(256); GetWindowText(h, t, 256); RECT r; GetWindowRect(h, out r);
+      o.Add(String.Format("{0} '{1}' visible={2} rect={3},{4},{5},{6} exstyle=0x{7:x}", c, t, IsWindowVisible(h), r.L, r.T, r.R, r.B, GetWindowLong(h, -20))); } return true; }, IntPtr.Zero);
+    return o;
+  }
+}
+"@
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 function Shot($name) {
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -20,10 +42,13 @@ function Shot($name) {
 }
 $p = Start-Process -FilePath (Join-Path $work (Split-Path $Exe -Leaf)) -WorkingDirectory $work -PassThru
 Start-Sleep -Seconds 12; Shot "1-window.png"
+"-- window mode" | Out-File -Encoding utf8 (Join-Path $Out "windows-1.txt"); [Wins]::Of([uint32]$p.Id) | Out-File -Append -Encoding utf8 (Join-Path $Out "windows-1.txt")
 # A second Tact.exe start with the floating button instead of the window.
 Stop-Process -Id $p.Id -Force; Start-Sleep -Seconds 2
 '{"overlay": true, "speak": false, "sounds": false, "wake": false}' | Out-File -Encoding ascii "$work/home/.antdrive/prefs.json"
 $p = Start-Process -FilePath (Join-Path $work (Split-Path $Exe -Leaf)) -WorkingDirectory $work -PassThru
 Start-Sleep -Seconds 12; Shot "2-button.png"
+[Wins]::Of([uint32]$p.Id) | Out-File -Encoding utf8 (Join-Path $Out "windows.txt")
+Get-Content (Join-Path $Out "windows.txt")
 Stop-Process -Id $p.Id -Force
 Get-ChildItem $Out
