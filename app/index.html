@@ -1411,7 +1411,9 @@ const CONTAINER_ROLE = /^(ax)?(row|cell|statictext|text|link|heading|outlinerow|
 function mailContext(obs) {
   const app = String(obs?.app?.name ?? ""), title = String(obs?.window?.title ?? "");
   return /^(mail|microsoft outlook|outlook|spark|spark desktop|airmail|mimestream|superhuman|thunderbird)$/i.test(app)
-    || (/safari|chrome|firefox|arc|edge|brave|opera|orion/i.test(app) && /\b(outlook|gmail|proton ?mail|yahoo mail|icloud mail|fastmail)\b/i.test(title));
+    // Webmail by the SITE, the title's last part ("Inbox - Gmail"), never a word anywhere in it:
+    // "10 Gmail tricks - YouTube" is YouTube, where Reply posts.
+    || (/safari|chrome|firefox|arc|edge|brave|opera|orion/i.test(app) && /^(outlook|gmail|proton ?mail|yahoo mail|icloud mail|fastmail)$/i.test(siteName(title)));
 }
 function riskyClickLabel(label, role = "", obs = null) {
   const t = String(label ?? "").trim();

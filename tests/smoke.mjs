@@ -260,9 +260,18 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     app = { name: "Google Chrome", pid: 8, bundle_id: "com.google.Chrome" }; title = "Video comments - YouTube";
     r = await click("e1", "reply");
     t("outside mail, Reply publishes: it asks", r.asked.length === 1, JSON.stringify(r));
+    title = "10 Gmail tricks you should know - YouTube - Google Chrome";
+    r = await click("e1", "reply");
+    t("a YouTube page whose title mentions Gmail is not mail: Reply asks", r.asked.length === 1, JSON.stringify(r));
+    title = "Outlook keeps crashing : r/sysadmin - Reddit";
+    r = await click("e1", "reply");
+    t("  nor a Reddit post about Outlook", r.asked.length === 1, JSON.stringify(r));
     title = "Inbox (3) - someone@example.com - Gmail";
     r = await click("e1", "reply");
     t("Gmail in the browser counts as mail", r.asked.length === 0 && r.clicked, JSON.stringify(r));
+    title = "Mail - Sam Example - Outlook";
+    r = await click("e1", "reply");
+    t("  and Outlook on the web", r.asked.length === 0 && r.clicked, JSON.stringify(r));
     process.exit(0);
   }
   if (process.env.SCENARIO === "25") {
