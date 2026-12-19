@@ -121,4 +121,6 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Tact $GITHUB_REF_NAME" \
               --notes "Tact for Windows (Tact-Windows.zip). Not code-signed: Windows SmartScreen will warn the first time. See README.txt inside."
-          gh release upload "$GITHUB_REF_NAME" Tact-Windows.zip --clobber --repo "$GITHUB_REPOSITORY"
+          # Named as the hand-made releases name their files: Tact-0.16.3-windows.zip for v0.16.3
+          zip="Tact-${GITHUB_REF_NAME#v}-windows.zip"; mv Tact-Windows.zip "$zip"
+          gh release upload "$GITHUB_REF_NAME" "$zip" --clobber --repo "$GITHUB_REPOSITORY"
