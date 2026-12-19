@@ -150,9 +150,9 @@
   <span id="status">Starting…</span>
   <button id="ptt" title="Talk: press Alt+Shift+Space, speak, press again">🎙 Talk</button>
   <label title="Speak replies aloud"><input type="checkbox" id="voice" checked> 🔈 Voice</label>
-  <button id="stop" title="Stop (Alt+Shift+X, or Escape twice)">■ Stop</button>
+  <button id="stop" title="Stop (Escape in this window, Alt+Shift+X, or Escape twice anywhere)">■ Stop</button>
 </header>
-<input id="cmd" placeholder="Type a task and press Enter (or click Talk)" title="Enter runs it. Up and Down bring back tasks typed earlier.">
+<input id="cmd" placeholder="Type a task and press Enter (or click Talk)" title="Enter runs it. Up and Down bring back tasks typed earlier. Escape clears it.">
 <div id="confirm">
   <div id="confirm-text"></div>
   <button id="confirm-yes">Do it</button> <button id="confirm-no">Cancel</button>
@@ -183,7 +183,7 @@
 <div id="log" class="muted"></div>
 <details id="help" class="muted"><summary>What can I say?</summary>
 <div class="hint" style="opacity:1">
-<b>Wake me</b>: say "Hey Tact" (the dot turns from blue to green), or press Alt+Shift+Space. "Mute" sends me back to waiting. "Learn my voice" teaches me how you say "Hey Tact".<br>
+<b>Wake me</b>: say "Hey Tact" (the dot turns from blue to green), or press Alt+Shift+Space. "Mute" (or "go quiet", "stop listening", "turn off your mic") sends me back to waiting. "Learn my voice" teaches me how you say "Hey Tact".<br>
 <b>Do it for me</b>: "open Safari and look up the weather", "make a new folder called Taxes", "reply to this email saying thanks" (sends always ask first).<br>
 <b>Quick commands</b> (instant): "scroll down", "a little more", "again", "go back", "new tab", "undo that".<br>
 <b>Ask me things</b>: "what's on my screen?", "what's the weather?". Follow-ups like "and the other one?" work too.<br>
@@ -194,7 +194,8 @@
 <b>Show me</b>: "show me where the Size column is", "teach me how to make a new folder". I draw on the screen and never click. "Watch me" lets you show me a task once.<br>
 <b>Notes</b>: "remember: in Mail I sign as Sam". I follow your notes from then on.<br>
 <b>When I ask for your OK</b>: say "do it" or "cancel" (no "Hey Tact" needed), or click. Anything that costs money needs "yes, pay it".<br>
-<b>Stop any time</b>: press Escape twice, Alt+Shift+X, or say "stop".
+<b>Typing</b>: Enter runs the task; Up and Down bring back earlier ones; Escape clears the box.<br>
+<b>Stop any time</b>: press Escape in this window or Escape twice anywhere, Alt+Shift+X, or say "stop".
 </div></details>
 <details id="settings" class="muted"><summary>Settings</summary>
 <label class="set">Planning model <select id="tier" title="Which Claude model plans the steps">
@@ -230,7 +231,7 @@
 <button id="notessave">Save notes</button> <span id="notesmsg"></span>
 </details>
 <details id="a11y" class="muted" style="margin-top:6px"><summary>Voice and accessibility</summary><p class="hint">Hands-free answers, captions, VoiceOver, bigger targets.</p>
-<label style="display:block;margin-top:4px" title="The microphone stays on, but what you say is dropped on this Mac until a sentence starts with Hey Tact. Say mute to send Tact back to waiting."><input type="checkbox" id="wake"> Wake with "Hey Tact" (say "mute" to stop)</label>
+<label style="display:block;margin-top:4px" title="The microphone stays on, but what you say is dropped on this Mac until a sentence starts with Hey Tact. Say mute (or go quiet, or stop listening) to send Tact back to waiting."><input type="checkbox" id="wake"> Wake with "Hey Tact" (say "mute" to stop)</label>
 <button id="trainwake" style="margin-top:4px" title="Say Hey Tact five times; Tact learns how this Mac hears you say it. Or say: learn my voice">Teach Tact my "Hey Tact"</button>
 <label style="display:block;margin-top:4px" title="While Tact waits for your OK: say do it or no (anything that costs money needs 'yes, pay it' / 'yes, buy it'), undo, or stop"><input type="checkbox" id="voiceanswers"> Answer by voice (do it / no / undo / stop)</label>
 <label style="display:block;margin-top:4px">Speech language <select id="sttlang"><option value="">System language</option></select></label>
