@@ -8,7 +8,7 @@ const absorber = () => { const f = function () {}; const p = new Proxy(f, {
 const els = new Map();
 const mkOption = (value, textContent) => ({ value, textContent });
 const el = (id) => { if (!els.has(id)) { const base = { id, value: "", checked: false, textContent: "", innerHTML: "", style: {}, dataset: {}, options: [], children: [],
-  classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, addEventListener() {}, appendChild() {}, append() {}, focus() {}, setAttribute() {}, removeAttribute() {},
+  classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, addEventListener(type, fn) { ((base.__on ??= {})[type] ??= []).push(fn); }, appendChild() {}, append() {}, focus() {}, setAttribute() {}, removeAttribute() {},
   querySelector: () => el(id + ">q"), querySelectorAll: () => [], getContext: () => absorber(), toDataURL: () => "data:image/png;base64,", scrollIntoView() {}, remove() {}, click() {},
   getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }) };
   els.set(id, new Proxy(base, { get(t, k) { return k in t ? t[k] : (k === "then" ? undefined : absorber()); }, set(t, k, v) { t[k] = v; return true; } })); } return els.get(id); };
@@ -227,6 +227,31 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  without a file read, a named site still opens unasked", globalThis.__confirms.length === 0 && acts.some((x) => x.actions[0].action === "open_url"));
     // a remembered task with other values: its Return asks
     clearInterval(no); process.exit(0);
+  }
+  if (process.env.SCENARIO === "27") {
+    // The task box: Enter runs a task, Up and Down go back through tasks typed earlier, as in a terminal.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const box = document.getElementById("cmd");
+    const key = (k, more = {}) => { let stopped = false; const e = { key: k, target: box, isComposing: false, shiftKey: false, preventDefault() { stopped = true; }, ...more };
+      for (const f of box.__on?.keydown ?? []) f(e); return stopped; };
+    const typeAndRun = async (text) => { globalThis.__sampleTexts = [J({ thought: "nothing to do", risk: "none" }, { end: true, done: true, say: "Done." })];
+      box.value = text; key("Enter"); await sleep2(200); while (a.running) await sleep2(50); };
+    t("the task box listens for keys", (box.__on?.keydown ?? []).length > 0);
+    t("Up with nothing typed yet leaves the box alone", !key("ArrowUp") && box.value === "");
+    await typeAndRun("make up a first example task"); await typeAndRun("make up a second example task"); await typeAndRun("make up a second example task");
+    t("Enter runs the typed task and empties the box", box.value === "" && /make up a second example task/.test((globalThis.__started ?? []).slice(-1)[0] ?? ""), JSON.stringify((globalThis.__started ?? []).slice(-1)));
+    box.value = "half-typed";
+    const seen = [key("ArrowUp") && box.value, key("ArrowUp") && box.value, key("ArrowUp") && box.value];
+    t("Up goes back through earlier tasks, newest first, the same one twice in a row kept once", JSON.stringify(seen) === JSON.stringify(["make up a second example task", "make up a first example task", "make up a first example task"]), JSON.stringify(seen));
+    const fwd = [key("ArrowDown") && box.value, key("ArrowDown") && box.value];
+    t("Down comes forward again, then back to what you were typing", JSON.stringify(fwd) === JSON.stringify(["make up a second example task", "half-typed"]), JSON.stringify(fwd));
+    t("Down past the end leaves the box and caret alone", !key("ArrowDown") && box.value === "half-typed");
+    box.value = "";
+    t("Up while an input method is composing is left alone", !key("ArrowUp", { isComposing: true }) && box.value === "");
+    t("Shift-Up is left alone (selects text)", !key("ArrowUp", { shiftKey: true }) && box.value === "");
+    t("typed tasks are kept in memory only, never in a settings file", !/example task/.test([...(globalThis.__files ?? new Map()).entries()].filter(([k]) => /prefs|providers/.test(k)).map(([, v]) => String(v)).join("")));
+    process.exit(0);
   }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
