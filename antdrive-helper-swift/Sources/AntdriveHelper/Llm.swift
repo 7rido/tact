@@ -180,8 +180,6 @@ enum Llm {
         let t0 = Date()
         // A redirect to somewhere else would carry the request (not the key header, but the screen's
         // text) to a host nobody chose: redirects are not followed.
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
         let (bytes, resp) = try await session.bytes(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
@@ -242,8 +240,6 @@ enum Llm {
         var req = URLRequest(url: chat.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models"), timeoutInterval: 20)
         if kind == "anthropic" { req.setValue(key, forHTTPHeaderField: "x-api-key"); req.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version") }
         else { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
         guard let (data, resp) = try? await session.data(for: req) else { return ["ok": false, "why": "couldn't reach \(host)"] }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { return ["ok": false, "status": status, "why": "\(host) refused the key"] }
@@ -251,6 +247,20 @@ enum Llm {
         let ids = (((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["data"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
         return ["ok": true, "status": status, "models": Array(ids.prefix(200))]
     }
+
+    /// One session for every call, so the connection to a provider is kept and reused between plans
+    /// (no new DNS, TCP and TLS setup each time). Nothing is carried from one call to the next: no
+    /// cookies and no cached answers (ephemeral, and both switched off). Redirects are never followed.
+    /// Timeouts are set on each request; llm_cancel cancels the call's own task, not the session.
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: c, delegate: NoRedirect(), delegateQueue: nil)
+    }()
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
