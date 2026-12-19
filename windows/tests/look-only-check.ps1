@@ -9,7 +9,17 @@ $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
 $env:ANTDRIVE_NO_REFOCUS = "1"
 $p = [System.Diagnostics.Process]::Start($psi)
 $out = @("ready: " + $p.StandardOutput.ReadLine())
-function Call($line) { $p.StandardInput.WriteLine($line); $p.StandardInput.Flush(); return $p.StandardOutput.ReadLine() }
+# Each answer is the line with the same id (events and stray lines in between are skipped).
+function Call($line) {
+  $p.StandardInput.WriteLine($line); $p.StandardInput.Flush()
+  $want = ($line | ConvertFrom-Json).id
+  for ($i = 0; $i -lt 200; $i++) {
+    $got = $p.StandardOutput.ReadLine()
+    if ($null -eq $got) { return "(the helper closed its output)" }
+    try { if (($got | ConvertFrom-Json).id -eq $want) { return $got } } catch {}
+  }
+  return "(no answer with id $want)"
+}
 $out += "hello: " + (Call '{"id":1,"cmd":"hello"}')
 Start-Sleep -Seconds 2   # time to click on another window (e.g. Notepad) to look at
 $obs = Call '{"id":2,"cmd":"observe","args":{"max_side":1280,"max_elements":40}}'
@@ -64,4 +74,5 @@ $out += FileCheck 8 "Documents to the Recycle Bin, dry (must be refused)" '{"act
 $out += FileCheck 9 "write a .bat, dry (must be refused)" '{"action":"files","op":"write","path":"~/x.bat","text":"x","dry":true}'
 $out += FileCheck 10 "write a note, dry (nothing is written)" '{"action":"files","op":"write","path":"~/tact-check.txt","text":"x","dry":true}'
 [void](Call '{"id":5,"cmd":"shutdown"}')
-$out | Tee-Object -FilePath (Join-Path $PSScriptRoot "look-only-result.txt")
+$out | Out-File -Encoding utf8 -FilePath (Join-Path $PSScriptRoot "look-only-result.txt")
+$out

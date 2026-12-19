@@ -143,6 +143,9 @@ fn main() {
 
 /// Returns true when the helper should stop.
 fn handle(line: &str, state: &Arc<State>, already_running: bool) -> bool {
+    // Windows PowerShell writes a byte order mark before the first line it sends (seen on a real PC
+    // runner): without this, the first request failed and every answer after it was one behind.
+    let line = line.trim_start_matches('\u{feff}');
     let Ok(obj) = serde_json::from_str::<Value>(line) else {
         err(0, "bad_request", "not a JSON object");
         return false;
