@@ -14,16 +14,27 @@ cp app/index.html "$work/index.html"   # smoke.mjs writes <page>.smoke.mjs next 
 # The helper version the page is built for (Protocol.swift), so features gated on it are tested.
 helper_version=$(sed -n 's/^let helperVersion = "\(.*\)"/\1/p' antdrive-helper-swift/Sources/AntdriveHelper/Protocol.swift)
 
-# Each scenario's own setup. PREFS must not be "{}" unless the scenario is about a first start:
+# Each scenario's own setup. These were not written down with the tests; they were worked out
+# from the tests and the page (what each check needs), not recovered from the original runs. PREFS must not be "{}" unless the scenario is about a first start:
 # an empty settings file means a fresh install, which turns file access off.
 typeset -A setup
 setup=(
+  9  'KEY=1 PREFS={"model":"ext:minimax:MiniMax-M4","live":true,"extPictures":true}'  # a model that takes video
+  11 'PREFS={"late":true,"ocr":true}'               # long plans + screen reading, so the first task finishes
+  13 'MACROS=$MACROS_13'                            # a remembered "Type world into the name box"
   14 'PREFS={"textScale":1.57,"textAsked":true}'   # the one-time repair of a text size that went to 157%
   15 'PERMS=none PREFS={}'                            # a friend's Mac: first start, nothing allowed
   16 'STANDALONE=1'                                   # Tact.app: no Claude app around the page
+  17 'MACROS=$MACROS_17'                            # remembered "Open the test wizard" and "Press the continue button"
+  18 'PREFS={"late":true,"ocr":true}'               # places learned from words read off the pixels
+  21 'PREFS=$PREFS_21'                              # picture statistics saved per page title by an older version
   22 'PREFS={"speak":false}'                          # a voice switched off before gets switched back on once
   24 'PREFS={"wake":false}'                           # the button's idle states (not listening for "Hey Tact")
 )
+# Remembered tasks and older settings, as the page saves them (~/.antdrive/macros.json, prefs.json).
+MACROS_13='{"type world into the name box":{"task":"Type world into the name box","app":"Safari","steps":[{"do":{"action":"type","text":"world"}},{"do":{"action":"key","text":"Return"}}],"say":"Typed world."}}'
+MACROS_17='{"open the test wizard":{"task":"Open the test wizard","app":"Safari","steps":[{"do":{"action":"left_click","element":"e1"},"el":{"role":"Button","label":"Next"}}],"say":"Opened the wizard."},"press the continue button":{"task":"Press the continue button","app":"Safari","steps":[{"do":{"action":"left_click","element":"e1"},"el":{"role":"Button","label":"Continue"}}],"say":"Pressed Continue."}}'
+PREFS_21='{"imgStats":{"Google Chrome: 1518.0 · ETH Perp · Coinbase":{"ask":1,"ok":0},"Google Chrome: 1520.5 · ETH Perp · Coinbase - Google Chrome":{"ask":2,"ok":0}}}'
 default_prefs='{"sounds":true}'
 # Seconds before a scenario counts as hung. Scenario 10 is the whole self-test, with real waits.
 typeset -A limit
@@ -35,14 +46,19 @@ bad=0
 for sc in $scenarios; do
   envs=(HELPER_VERSION=$helper_version PREFS=$default_prefs)
   [[ $sc != default ]] && envs+=(SCENARIO=$sc)
-  [[ -n ${setup[$sc]:-} ]] && envs+=(${(z)setup[$sc]})
+  [[ -n ${setup[$sc]:-} ]] && for kv in ${(z)setup[$sc]}; do envs+=(${(e)kv}); done
   out=$(env $envs perl -e 'alarm shift; exec @ARGV' ${limit[$sc]:-120} node tests/smoke.mjs "$work/index.html" 2>&1); code=$?
   oks=$(print -r -- "$out" | grep -cE '^(ok|PASS) ')
   fails=$(print -r -- "$out" | grep -E '^FAIL|UNHANDLED|TIMEOUT|START-UP FAILED|SyntaxError')
-  if [[ $code -ne 0 && $code -ne 1 && -z $fails ]]; then fails="exited with code $code (timed out?)"; fi
+  if [[ $code -ne 0 && -z $fails ]]; then
+    fails="exited with code $code$( (( code == 142 )) && print ' (timed out)')"
+    fails+=$'\n'$(print -r -- "$out" | tail -3)
+  fi
   if [[ -n $fails ]]; then
     bad=1; printf 'FAIL  %-8s %3d ok\n' $sc $oks
     print -r -- "$fails" | cut -c1-200 | sed 's/^/        /'
+  elif (( oks == 0 )); then
+    printf 'ran   %-8s   no checks (started and finished without an error)\n' $sc
   else
     printf 'pass  %-8s %3d ok\n' $sc $oks
   fi
