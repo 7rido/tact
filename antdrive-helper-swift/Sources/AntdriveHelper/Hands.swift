@@ -252,6 +252,14 @@ enum Hands {
                 throw HelperError("out of sight: shortcuts need the app to believe it is active, which this macOS didn't allow. Use an element or a menu item, or turn out of sight off")
             }
             Apps.refocusUserApp()
+            // Letters one key at a time, or a paste, are typing too: not into a password field.
+            // (Tab, Return, arrows and other shortcuts still work there.)
+            let parts = text.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+            let shortcut = parts.dropLast().contains { ["cmd", "command", "ctrl", "control", "super", "meta"].contains($0) }
+            let last = parts.last ?? ""
+            if (shortcut ? last == "v" : (last.count == 1 || last == "space")), AX.focusedIsSecure(pid: targetPid) {
+                throw HelperError(AX.secureRefusal)
+            }
             defer { lastKeyAt = Date() }
             let n = min(max((a["repeat"] as? NSNumber)?.intValue ?? 1, 1), 100)
             for _ in 0..<n {
