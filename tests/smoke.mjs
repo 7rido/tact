@@ -685,7 +685,8 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     n = llmCalls(); const c1 = claudeCalls(); await __done.askModel("look", { images: [pic] }); console.log("  picture with the text-only model -> Claude:", claudeCalls() - c1 === 1, "provider:", llmCalls() - n);
     console.log("5 not a model:", await say("use the search box to find cats") !== undefined, "| menu still:", __done.tier());
     console.log("6 back:", await say("use claude"), "| menu:", __done.tier());
-    console.log("7 a key in a sentence:", await say("add deepseek key " + ["sk", "test".repeat(8)].join("-"))  // a made-up key, built here so secret scanners don't flag it);
+    // a made-up key, built here so secret scanners don't flag it
+    console.log("7 a key in a sentence:", await say("add deepseek key " + ["sk", "test".repeat(8)].join("-")));
     console.log("8 remove:", await say("remove deepseek key"), "| key now:", globalThis.__key);
     console.log("9 unknown:", await say("add foobar api key"));
     process.exit(0);
