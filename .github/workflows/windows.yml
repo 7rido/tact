@@ -54,6 +54,18 @@ jobs:
       - name: Tact.exe end to end (WebView2, the page, the real helper, a stand-in for Claude's API)
         shell: bash
         run: python tests/run_shell_mac.py "$RUNNER_TEMP/tact-shell"
+      - name: Pictures of Tact.exe on the screen (window, then floating button)
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse ../app "$env:RUNNER_TEMP/shot-page"
+          python page/windows-page.py "$env:RUNNER_TEMP/shot-page/index.html"
+          powershell -ExecutionPolicy Bypass -File tests/screenshot.ps1 target/debug/Tact.exe target/debug/antdrive-helper.exe "$env:RUNNER_TEMP/shot-page" "$env:RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshots
+          path: ${{ runner.temp }}/shots/
+          if-no-files-found: ignore
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
