@@ -3563,8 +3563,14 @@ const agent = {
       // make out, and did nothing about: not spoken, not a question waiting for an answer, not kept
       // in the conversation. Otherwise a video or people nearby kept it asking questions back: on
       // 19 Dec a third of planned tasks ended in one. It still listens (see below).
-      const unheard = this.voiceTurn?.woke === false && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
+      // Only when the turn before wasn't a conversation with the user: right after a command Tact
+      // carried out, or a request that began with "Hey Tact", misheard words are most likely the
+      // user's own, and a question back ("Did you mean Chrome or Safari?") must be heard and
+      // answered (owner's Mac, 19 Dec).
+      const inTalk = !!(this.prevTurn && (this.prevTurn.acted || this.prevTurn.woke) && Date.now() - this.prevTurn.at < 60000);
+      const unheard = this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
       if (unheard) m.unheard = true;
+      if (!m.dry && !m.guide) this.prevTurn = { acted: m.steps > 0, woke: this.voiceTurn?.woke !== false, at: Date.now() };
       ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
       if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
