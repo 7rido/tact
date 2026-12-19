@@ -351,6 +351,28 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("the planner is told it can do this", prompts.some((p) => /\{"do":\{"action":"quiet"\}\}/.test(p)));
     process.exit(0);
   }
+  if (process.env.SCENARIO === "31") {
+    // An answer to Tact's question is planned while the user is still talking, as that answer.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const logs = () => (globalThis.__appended ?? []).join("\n");
+    await sleep2(300);
+    const ask = J({ thought: "ask which", risk: "none" }, { end: true, done: true, say: "Which example list do you mean, the red one or the blue one?" });
+    globalThis.__sampleTexts = [ask, ask]; // the quick start's fast model passes a plan with no steps on to the picked one
+    await a.run("open the example list"); await sleep2(200);
+    const p0 = prompts.length, a0 = acts.length;
+    globalThis.__sampleTexts = [J({ thought: "the blue one", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Opened the blue list." })];
+    __emit("stt_partial", { text: "the blue one" }); __emit("stt_utterance", { text: "The blue one please." });
+    await sleep2(150);
+    const ahead = prompts.slice(p0).filter((p) => !/A Mac agent says/.test(p));
+    t("the answer is planned while the user is still talking", ahead.length === 1 && /You asked: "Which example list/.test(ahead[0]) && /The user answered: "The blue one please\."/.test(ahead[0]), `${ahead.length} plan(s) so far`);
+    await sleep2(1500); while (a.running) await sleep2(50); await sleep2(100);
+    const started = (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    t("  and that plan is the one used: one plan, no second call", /using the plan made while you talked/.test(logs()) && prompts.slice(p0).filter((p) => !/A Mac agent says/.test(p)).length === 1, `${prompts.slice(p0).length} call(s)`);
+    t("  the task is the answer to the question, as before", /^open the example list\n\(You asked: "Which example list/.test(started), JSON.stringify(started).slice(0, 90));
+    t("  and its step ran", acts.length === a0 + 1, `${acts.length - a0} action(s)`);
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.
