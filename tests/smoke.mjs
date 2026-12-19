@@ -373,6 +373,28 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  and its step ran", acts.length === a0 + 1, `${acts.length - a0} action(s)`);
     process.exit(0);
   }
+  if (process.env.SCENARIO === "33") {
+    // Where the first plan will want a picture (here a visual task), the plan made while the user
+    // talks takes the picture too, and is used: one planning call, not two.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    globalThis.__obsHook = (o, args) => ({ ...o, elements: [E("e1", "Button", "Canvas"), ...filler],
+      ...(args?.max_side > 0 ? { image: { path: "/tmp/antdrive-test.jpg", width: 800, height: 600, to_screen: 1, origin: [0, 0] } } : {}) });
+    await sleep2(300);
+    __emit("stt_utterance", { text: "Hey Tact" }); await sleep2(300);
+    const o0 = (globalThis.__sampleOpts ?? []).length, a0 = acts.length;
+    globalThis.__sampleTexts = [J({ thought: "the red square is the first button", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Clicked the red square." })];
+    __emit("stt_utterance", { text: "Click the red square on the example canvas." });
+    await sleep2(400);
+    const ahead = (globalThis.__sampleOpts ?? []).slice(o0);
+    t("the plan made while the user talks comes with a picture", ahead.length === 1 && ahead[0].images > 0, JSON.stringify(ahead.map((o) => o.images)));
+    await sleep2(1500); while (a.running) await sleep2(50); await sleep2(100);
+    const logs = (globalThis.__appended ?? []).join("\n");
+    const calls = (globalThis.__sampleOpts ?? []).slice(o0);
+    t("  and it is used: one planning call, not a second with a picture", /using the plan made while you talked/.test(logs) && calls.length === 1, JSON.stringify(calls.map((o) => o.images)));
+    t("  and its step ran", acts.length === a0 + 1, `${acts.length - a0} action(s)`);
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.
