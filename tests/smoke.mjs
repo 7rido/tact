@@ -422,6 +422,34 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  and its step ran", acts.length === a0 + 1, `${acts.length - a0} action(s)`);
     process.exit(0);
   }
+  if (process.env.SCENARIO === "34") {
+    // A typed task is planned while the user pauses typing; Enter uses that plan when the text is unchanged.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const box = document.getElementById("cmd");
+    const fire = (type, ev = {}) => { for (const f of box.__on?.[type] ?? []) f({ target: box, isComposing: false, shiftKey: false, preventDefault() {}, ...ev }); };
+    const planCalls = () => prompts.filter((p) => !/A Mac agent says/.test(p)).length;
+    const logs = () => (globalThis.__appended ?? []).join("\n");
+    await sleep2(300);
+    let p0 = planCalls(); const a0 = acts.length;
+    globalThis.__sampleTexts = [J({ thought: "press it", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Pressed the example button." })];
+    box.value = "press the example button"; fire("input");
+    await sleep2(300);
+    t("nothing is planned while the user is still typing (under 0.7 s)", planCalls() === p0);
+    await sleep2(700);
+    t("after a pause, the typed text is planned in the background", planCalls() === p0 + 1 && acts.length === a0, `${planCalls() - p0} plan(s), ${acts.length - a0} action(s)`);
+    fire("keydown", { key: "Enter" }); await sleep2(200); while (a.running) await sleep2(50); await sleep2(100);
+    t("  Enter uses that plan: no second planning call, and its step runs", planCalls() === p0 + 1 && /using the plan made while you talked/.test(logs()) && acts.length === a0 + 1, `${planCalls() - p0} plan(s), ${acts.length - a0} action(s)`);
+    p0 = planCalls();
+    const b = J({ thought: "b", risk: "none" }, { end: true, done: true, say: "Opened the other example." });
+    globalThis.__sampleTexts = [J({ thought: "a", risk: "none" }, { end: true, done: true, say: "A." }), b, b]; // the early plan, then the quick start's model passing on to the picked one
+    box.value = "open the example"; fire("input"); await sleep2(1000);
+    box.value = "open the other example"; fire("input"); fire("keydown", { key: "Enter" });
+    await sleep2(200); while (a.running) await sleep2(50); await sleep2(100);
+    const last = (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    t("text changed after the pause: the early plan is dropped and the final text is planned", last === "open the other example" && /Opened the other example/.test(a.lastSay ?? "") , JSON.stringify(last) + " / " + a.lastSay);
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.
