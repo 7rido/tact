@@ -7,11 +7,14 @@
 # The stable bundle id and signing identity keep macOS permissions across rebuilds.
 set -eu
 cd "$(dirname "$0")"
-swift build -c release
+# No build folder in the binaries: source paths become /tact, and debug notes are stripped (they
+# name every object file by its full path, which holds the builder's user name).
+swift build -c release -Xswiftc -file-prefix-map -Xswiftc "$(cd .. && pwd)=/tact"
 APP="$HOME/Applications/Antdrive Helper.app"
 STAGE="$PWD/.build/stage/Antdrive Helper.app"
 rm -rf "$STAGE"; mkdir -p "$STAGE/Contents/MacOS"
 cp .build/release/antdrive-helper "$STAGE/Contents/MacOS/antdrive-helper"
+strip -S "$STAGE/Contents/MacOS/antdrive-helper"
 cat > "$STAGE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -50,6 +53,8 @@ if [ -d "$APP" ] && [ -n "$SIGN_ID" ]; then
         exit 1
     fi
 fi
+# ANTDRIVE_NO_INSTALL=1: stop here (a build for Tact.app / a release, leaving this Mac's helper alone).
+if [ -n "${ANTDRIVE_NO_INSTALL:-}" ]; then echo "staged $STAGE (not installed)"; exit 0; fi
 mkdir -p "$APP/Contents/MacOS"
 # Copy then rename: a running helper keeps its old file instead of having it rewritten under it.
 cp "$STAGE/Contents/MacOS/antdrive-helper" "$APP/Contents/MacOS/.antdrive-helper.new"
