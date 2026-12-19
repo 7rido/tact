@@ -1,0 +1,61 @@
+# Tact for Windows on a real Windows machine (GitHub's windows-latest), since it was written and
+# tested on a Mac. Builds the helper and Tact.exe, runs the unit tests with the real Windows
+# backend, then the helper's look-only checks against the runner's own desktop. Nothing here
+# uses keys or secrets; the runner is a throwaway VM.
+name: windows
+
+on:
+  pull_request:
+    paths: ["windows/**", "app/index.html", ".github/workflows/windows.yml"]
+  push:
+    branches: [main]
+    paths: ["windows/**", "app/index.html", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: windows
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            windows/target
+          key: windows-cargo-${{ hashFiles('windows/Cargo.lock') }}
+      - name: Build helper and Tact.exe
+        run: cargo build --workspace
+      - name: Unit tests (real Windows backend)
+        run: cargo test --workspace
+      - name: Protocol checks against the real helper (looks at the runner's desktop)
+        shell: bash
+        run: python tests/protocol_smoke.py target/debug/antdrive-helper.exe
+      - name: Look-only check (the first-PC check from the zip)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path lookonly/helper | Out-Null
+          Copy-Item target/debug/antdrive-helper.exe lookonly/helper/
+          Copy-Item tests/look-only-check.ps1 lookonly/
+          powershell -ExecutionPolicy Bypass -File lookonly/look-only-check.ps1
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-look-only
+          path: |
+            windows/lookonly/look-only-result.txt
+          if-no-files-found: ignore
