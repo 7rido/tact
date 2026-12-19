@@ -278,6 +278,9 @@ const ui = {
   // `kept` is what goes to the log file when it must differ from what is shown (an answer made from the user's files).
   log: (t, kept = t) => { const d = document.createElement("div"); d.textContent = t; $("log").prepend(d); if (typeof logAction === "function") logAction({ ui: kept }); },
   stats: (t) => { $("stats").textContent = t; },
+  // For the log file only (start-up details: versions, paths, what Claude offers), not the window:
+  // a first start showed a person JSON and folder paths before anything else.
+  note: (t) => { if (typeof logAction === "function") logAction({ ui: t }); else console.debug(t); },
 };
 
 // ------------------------------------------------------------------ the setup page
@@ -413,14 +416,14 @@ if (home0 == null) {
 const HOME = String(home0).replace(/\/$/, "");
 const HELPER_PATH = `${HOME}/${HELPER_REL}`;
 LOG_DIR = `${HOME}/Library/Logs/Antdrive`;
-ui.log(`capabilities: sample=${!!sample} images=${!!sampleLimits?.images} tts=${!!tts} dictation=${!!dictation}`);
+ui.note(`capabilities: sample=${!!sample} images=${!!sampleLimits?.images} tts=${!!tts} dictation=${!!dictation}`);
 desktop.app.dock.setIcon(drawIcon()).catch(() => {});
 
 // ------------------------------------------------------------------ helper client (JSON lines)
 class Helper {
   constructor() { this.nextId = 1; this.pending = new Map(); this.listeners = new Map(); this.buf = ""; }
   start() {
-    ui.log(`starting helper: ${HELPER_PATH}`);
+    ui.note(`starting helper: ${HELPER_PATH}`);
     this.proc = desktop.childProcess.spawn(HELPER_PATH, []);
     const dec = new TextDecoder();
     this.proc.stdout.on("data", (c) => this.#onData(typeof c === "string" ? c : dec.decode(c, { stream: true })));
@@ -489,7 +492,7 @@ const hello = await withTimeout(helper.call("hello").catch((e) => {
   throw e;
 }), 8000, null);
 if (!hello) { ui.status("The helper did not answer. Check ~/.antdrive/bin/antdrive-helper (a link to Antdrive Helper.app)."); throw new Error("helper silent"); }
-ui.log(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);
+ui.note(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);
 // Helper 0.7+ draws the floating button itself as a native macOS panel (frosted glass, no window
 // edges). The web button stays as the fallback for older helpers.
 const NATIVE_PILL = Number(String(hello.version).split(".")[1] ?? 0) >= 7;
@@ -2123,7 +2126,7 @@ function setLab(name, on) {
   return `${titleCase(name)} ${on ? "on" : "off"}.`;
 }
 applyLive(); helper.afterRestart(applyLive);
-ui.log(`helper 0.10 abilities: ${HELPER_10 ? "available" : "not available (older helper)"}; on: ${labsOn().join(", ") || "none"}`);
+ui.note(`helper 0.10 abilities: ${HELPER_10 ? "available" : "not available (older helper)"}; on: ${labsOn().join(", ") || "none"}`);
 logAction({ ui: `labs: ${labsOn().join(", ") || "none"}${HELPER_10 ? "" : " (helper below 0.10)"}` });
 $("speed").value = FAST() ? "fastest" : "default";
 $("speed").onchange = () => setSpeed($("speed").value);
