@@ -113,7 +113,7 @@ Never ask me to paste my key into this chat.
 | `app/index.html` | The page: UI, agent loop, voice commands, memory of tasks, schedules. Runs as a Claude artifact (installed as a desktop app) or inside Tact.app. |
 | `antdrive-helper-swift/` | The Swift helper, Tact's eyes and hands: screen capture, accessibility, input, speech, the floating button, files, model calls with your own key. JSON lines on stdin/stdout. Also `Sources/TactApp`, the standalone Tact.app shell (WKWebView). |
 | `planner/` | Notes the planner reads before every plan (general tips and per-app tips). |
-| `tests/` | Smoke tests against stand-ins (`node tests/smoke.mjs`), helper probes, and live test scripts. |
+| `tests/` | Smoke tests against stand-ins (`tests/run_smoke.sh` runs every scenario), helper probes, and live test scripts. |
 | `antdrive-helper/` | The first Rust starter of the helper (kept for reference). |
 | `testtarget/`, `probe/` | A test window and a probe page used by the tests. |
 
