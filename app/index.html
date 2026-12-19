@@ -3182,7 +3182,12 @@ const agent = {
         if (!CAN_SEE && !history.includes(NO_SEE_NOTE)) history.push(NO_SEE_NOTE);
         // A request that names a place learned here earlier is planned from the screen's text and that place.
         const knownSpot = m.plans === 0 && !wantImage && !zoomNow && spotsNamedIn(task, obs);
-        const needImage = CAN_SEE && !zoomNow && (wantImage || (obs.elements.length < MIN_ELEMENTS_TEXT_ONLY && !readable && !knownSpot) || visualFirst(obs) ||
+        // Once a task has asked to see this app or site, its later plans there come with a picture:
+        // the screen's text wasn't enough here, and a plan without one mostly asks again (owner's
+        // logs, 17-19 Dec: 113 of 213 look requests were a task's second or later, each a whole
+        // model call that only said "let me look"; a picture adds ~0.7 s to a plan, a call ~1.3-3.6 s).
+        const lookedHere = m.plans > 0 && m.lookedKey != null && m.lookedKey === imgKey(obs);
+        const needImage = CAN_SEE && !zoomNow && (wantImage || lookedHere || (obs.elements.length < MIN_ELEMENTS_TEXT_ONLY && !readable && !knownSpot) || visualFirst(obs) ||
           (m.plans === 0 && (VISUAL_TASK.test(task) || (imageFirst(imgKey(obs)) && !knownSpot))));
         if (knownSpot && !needImage) m.spotLooks = (m.spotLooks ?? 0) + 1;
         // A picture Claude asked for means the accessibility text wasn't enough here: read the words
@@ -3278,6 +3283,7 @@ const agent = {
             // Right after a step that changed the view: the new screen's text is usually enough.
             if (n > 1 && prevChanged) { textLook = true; failed = "looking at the new screen as text"; return; }
             if (!imageBlob && n === 1 && m.plans === 1) noteImage(imgKey(planObs), true);
+            m.lookedKey = imgKey(planObs);
             wantImage = true; failed = "asked for a screenshot"; return;
           }
           // Fastest: a check left open by the previous step must hold before keys or typing go
