@@ -9,8 +9,11 @@ first before anything that sends, submits, deletes or pays, and you can answer b
   <br><em>Say it, and it happens: Tact listens, works through the steps, and tells you the result.</em>
 </p>
 
-Tact also runs as a Claude artifact inside the Claude desktop app:
-[the Tact page on Claude](https://claude.ai/artifact/NNiGN5bLz1W1fAZfkgjJwH).
+Tact runs two ways: as **Tact.app**, a Mac app of its own that uses your own API key (the way
+for everyone), or as a Claude artifact inside the Claude desktop app, with Claude built in. The
+artifact route only works for an artifact in your own Claude account: Claude lets only those
+control your Mac. The owner's copy is [the Tact page on Claude](https://claude.ai/artifact/NNiGN5bLz1W1fAZfkgjJwH),
+which opens only for people it has been shared with.
 
 ## What you need
 
@@ -37,8 +40,9 @@ mute, remembered tasks, or hiding it in the menu bar.
 
 ## Set it up (about five minutes)
 
-1. Open `Tact.dmg` and drag Tact into your Applications folder. (To build it yourself, see
-   [Build](#build-macos-apple-silicon-xcode) below.)
+1. Get Tact.app. There is no download yet: build it yourself (see
+   [Build](#build-macos-apple-silicon-xcode) below), or get `Tact.dmg` from someone who built it
+   (`make-dmg.sh` makes one to share). Drag Tact into your Applications folder.
 2. Open Tact. macOS says it can't check the developer: go to System Settings › Privacy & Security
    and choose **Open Anyway**, only if you trust who gave it to you.
 3. In Tact's window type `add Claude key` (or `add DeepSeek key`) and paste your key into the box
@@ -79,7 +83,8 @@ When Tact needs your permission (sending, deleting, submitting), it asks out lou
 
 ## Let Claude walk you through it
 
-Paste this into a chat with Claude, and it will take you through the setup step by step.
+Paste this into a chat with Claude, and it will take you through the setup step by step. (It
+starts from a `Tact.dmg`; see step 1 above for where that comes from.)
 
 ```text
 I want to set up Tact, a voice assistant that works my Mac for me (it clicks, types and opens apps after I say "Hey Tact"). I have downloaded Tact.dmg. Walk me through it one step at a time and wait for me after each step:
@@ -94,8 +99,8 @@ Never ask me to paste my key into this chat.
 
 ## What it does and doesn't do
 
-- It asks before anything that sends, submits, deletes or pays, and it never types passwords or
-  card numbers.
+- It asks before anything that sends, submits, deletes or pays. It is told never to type
+  passwords or card numbers, and it can't read what is in password fields.
 - Until you say "Hey Tact", what the microphone hears stays on your Mac.
 - What it sees on screen, and what you ask, go to the model whose key you added, so it can plan.
 - Your settings, notes and remembered tasks stay on your Mac, in the `.antdrive` folder in your
