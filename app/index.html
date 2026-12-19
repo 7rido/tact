@@ -4551,7 +4551,9 @@ function partialAnswer(text) {
   if (partialAnswered || prefs.voiceAnswers === false || !(confirmResolve || countdownState) || sendState) return;
   const t = collapseRepeats(String(text).toLowerCase().replace(/[^a-z' ]/g, " ").replace(/\s+/g, " ").trim());
   if (!t || t.split(" ").length > 4 || /\b(say|or)\b/.test(t)) return;
-  if (Date.now() - waitStart < 500 || sayProc || Date.now() - lastSpokenAt < 1500 || echoesLastReply(text)) return;
+  // Tact's own voice: with echo cancellation on (aec) the mic doesn't hear it, so only without it do
+  // words heard while it speaks, or just after, wait (the same rule as for whole sentences, above).
+  if (Date.now() - waitStart < 500 || (!aec && (sayProc || Date.now() - lastSpokenAt < 1500)) || echoesLastReply(text)) return;
   if (confirmResolve && MONEY_RISK.test($("confirm-text").textContent)) return;
   const r = ANS_NO.test(t) ? "no" : ANS_YES_ANY.test(t) ? "yes" : null;
   if (!r) return;
