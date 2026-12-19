@@ -126,6 +126,12 @@
   @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
   #bubble:empty { display: none; }
   #bubble.fade { opacity: 0; transform: translateY(4px); transition: opacity .35s, transform .35s; }
+  /* Reduce Motion (macOS Accessibility > Display, Windows "Show animations" off): no breathing dot,
+     no spinning orb, no slides or fades, as the native buttons already do (Pill.swift, pill.html).
+     The colours still say which state it is in; the voice meter still moves, without easing. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
   #bubble.live { color: rgba(243,244,247,.75); }
 
   /* panel: one calm dark card */
