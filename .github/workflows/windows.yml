@@ -67,15 +67,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+      # What this job builds can be published, so: actions pinned to a commit, and no cache (a clean build).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            windows/target
-          key: windows-cargo-release-${{ hashFiles('windows/Cargo.lock') }}
+          toolchain: stable   # (pinned by commit, the action can't take the toolchain from its ref)
       - name: Build (release)
         run: cargo build --release --workspace
       - name: Put Tact-Windows together
@@ -97,7 +93,7 @@ jobs:
       - name: Start-up check of the packaged helper (looks only)
         shell: bash
         run: python tests/protocol_smoke.py dist/Tact-Windows/helper/antdrive-helper.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Tact-Windows
           path: windows/dist/Tact-Windows.zip
@@ -109,18 +105,26 @@ jobs:
     permissions:
       contents: write   # only this job, only on a version tag
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Tact-Windows
-      - name: Put the zip on the release (made here if the tag has none yet)
+      - name: Put the zip on a release (a DRAFT, if the tag has none yet)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Releases may also be made by hand with the Mac .dmg: then this only adds (or replaces) the
-          # Windows zip with the one built and checked on Windows.
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Tact $GITHUB_REF_NAME" \
-              --notes "Tact for Windows (Tact-Windows.zip). Not code-signed: Windows SmartScreen will warn the first time. See README.txt inside."
-          # Named as the hand-made releases name their files: Tact-0.16.3-windows.zip for v0.16.3
-          zip="Tact-${GITHUB_REF_NAME#v}-windows.zip"; mv Tact-Windows.zip "$zip"
-          gh release upload "$GITHUB_REF_NAME" "$zip" --clobber --repo "$GITHUB_REPOSITORY"
+          tag="$GITHUB_REF_NAME"; repo="$GITHUB_REPOSITORY"
+          zip="Tact-${tag#v}-windows.zip"; mv Tact-Windows.zip "$zip"
+          sum=$(sha256sum "$zip" | cut -d' ' -f1)
+          # Drafts included: a draft isn't found by its tag until it is published, so look it up in the list.
+          id=$(gh api "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id" | head -1)
+          if [ -z "$id" ]; then
+            # Nothing is published from here: the owner checks the draft, adds the Mac .dmg, and presses Publish.
+            gh release create "$tag" "$zip" --repo "$repo" --draft --latest=false --title "Tact $tag" \
+              --notes "Tact for Windows: $zip (SHA-256 $sum). Built and checked on GitHub's Windows runner; not code-signed, so SmartScreen warns the first time. The Mac .dmg is added by hand before this draft is published."
+            echo "Made a draft release for $tag with $zip"
+          elif gh api "repos/$repo/releases/$id/assets" --jq '.[].name' | grep -qi windows; then
+            echo "::notice::The $tag release already has a Windows file; left as it is."
+          else
+            gh release upload "$tag" "$zip" --repo "$repo"
+            echo "::notice::Added $zip (SHA-256 $sum) to the $tag release; add the checksum to its notes if wanted."
+          fi
