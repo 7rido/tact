@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<!-- Tact's floating button on Windows: a line-by-line port of the Mac helper's Pill.swift (sizes, colors,
+     timings, states, gestures), drawn in HTML in a transparent always-on-top window of Tact.exe.
+     The app (shell/src/pill.rs) calls P.update / P.level / P.settings / P.fx; the page's
+     "pill" commands reach it unchanged. Events go back with window.ipc.postMessage. -->
+<html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
+  #root { position: absolute; inset: 0; }
+  /* The Mac's frosted HUD glass, as a tinted glass: Windows can't blur behind a shaped window. */
+  .glass { position: absolute; box-sizing: border-box; background: rgba(66, 66, 70, 0.9);
+    border: 0.5px solid rgba(255,255,255,0.14); box-shadow: 0 3px 18px rgba(0,0,0,0.45); overflow: hidden; }
+  .hc .glass { background: rgba(10,10,12,0.96); border: 1.5px solid #fff; }
+  #pill { display: flex; align-items: center; border-radius: 999px; }
+  #pill.anim { transition: width .22s cubic-bezier(0.2,0.9,0.25,1.08); } /* the Mac panel's frame animation, slight overshoot */
+  #pill.confirm { border: 1.2px solid #f2a33a; }
+  #orbwrap { position: absolute; }
+  #glow { position: absolute; inset: 0; border-radius: 50%; }
+  #ball { position: absolute; inset: 0; border-radius: 50%; }
+  #shimmer { position: absolute; inset: 0; border-radius: 50%; display: none;
+    background: conic-gradient(from 0deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.75) 18%, rgba(255,255,255,0) 40%, rgba(255,255,255,0) 100%); }
+  #rings { position: absolute; overflow: visible; pointer-events: none; }
+  #wave { position: absolute; display: none; }
+  #wave i { position: absolute; background: rgba(255,255,255,0.92); border-radius: 1.5px; }
+  #label { position: absolute; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgba(255,255,255,0.95); font-weight: 500; }
+  #label.head { direction: rtl; text-align: left; } /* live speech: the start is cut, the newest words stay */
+  #label.head span { direction: ltr; unicode-bidi: bidi-override; }
+  .btn { position: absolute; border-radius: 999px; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden;
+    background: rgba(255,255,255,0.16); color: rgba(255,255,255,0.95); }
+  .hc .btn { background: rgba(255,255,255,0.3); box-shadow: inset 0 0 0 1.5px #fff; }
+  .btn.primary { background: rgb(245,158,56); color: rgb(20,20,20); }
+  .btn:active { background: rgba(255,255,255,0.28); }
+  .btn.primary:active { background: rgba(245,158,56,0.75); }
+  .btn .dwell { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(255,255,255,0.3); }
+  .btn.primary .dwell { background: rgba(0,0,0,0.3); }
+  #bubble { border-radius: 12px; color: rgba(255,255,255,0.94); opacity: 0; transition: opacity .18s; display: none; }
+  #bubble.on { opacity: 1; }
+  #btext { position: absolute; left: 12px; right: 12px; top: 8px; bottom: 8px; line-height: 1.25; overflow: hidden;
+    display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  @keyframes breathe { from { transform: scale(0.9); } to { transform: scale(1.07); } }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  @keyframes pop { 0% { transform: scale(1); } 25% { transform: scale(1.3); } 50% { transform: scale(0.92); } 75% { transform: scale(1.05); } 100% { transform: scale(1); } }
+  @keyframes wake { 0% { transform: scale(0.55); } 33% { transform: scale(1.35); } 66% { transform: scale(0.95); } 100% { transform: scale(1); } }
+  @keyframes shake { 0% { transform: translateX(0); } 16% { transform: translateX(-7px); } 33% { transform: translateX(7px); } 50% { transform: translateX(-5px); } 66% { transform: translateX(5px); } 83% { transform: translateX(-2px); } 100% { transform: translateX(0); } }
+</style></head><body><div id="root">
+  <div id="bubble" class="glass"><div id="btext"></div></div>
+  <div id="pill" class="glass">
+    <div id="orbwrap"><div id="glow"><div id="ball"></div><div id="shimmer"></div></div>
+      <svg id="rings"><circle id="voice" fill="none" stroke="rgba(255,255,255,0.85)" opacity="0"/><path id="arc" fill="none" stroke="rgba(255,255,255,0.95)" stroke-linecap="round" opacity="0"/><path id="check" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" opacity="0"/></svg>
+    </div>
+    <div id="wave"><i></i><i></i><i></i><i></i><i></i></div>
+    <div id="label"></div>
+  </div>
+</div><script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const send = (o) => window.ipc.postMessage(JSON.stringify(o));
+const PAD = 14, MARGIN = 16, GAP = 6; // GAP: bubble above the glass (Pill.followBubble)
+// Sizes, as Pill.swift computes them.
+const S = { scale: 1, textScale: 1, orbScale: 1, highContrast: false, reduceMotion: false, dwellMs: 0, screenW: 1440, alignLeft: false, dblMs: 500 };
+const labelFont = () => Math.round(13 * S.textScale * 2) / 2;
+const bubbleFont = () => Math.round(12.5 * S.textScale * 2) / 2;
+const H = () => Math.max(Math.round(36 * S.scale), Math.ceil(labelFont() * 2.3));
+const orbSide = () => Math.min(Math.round(14 * S.scale * S.orbScale), H() - 8);
+const maxWidth = () => Math.min(Math.round(260 * Math.max(S.scale, S.textScale)), S.screenW - 2 * MARGIN - 2 * PAD, 900);
+const btnFont = () => Math.round(12 * S.textScale);
+const btnH = () => Math.max(Math.round(24 * S.scale), Math.ceil(btnFont() * 1.9));
+const k = () => S.scale;
+
+let builtActions = "[]";
+let state = "idle", rawText = "", fast = false, listening = false, actions = [], doneTimer = null, bubbleTimer = null;
+let level = 0, shown = 0, progress = null, menu = { models: [], model: "", muted: false }, guide = false;
+const measure = document.createElement("canvas").getContext("2d");
+const textW = (s, px, weight) => { measure.font = `${weight} ${px}px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`; return measure.measureText(s).width; };
+
+function colors(inner, outer) {
+  $("ball").style.background = `radial-gradient(circle at 38% 32%, ${inner} 0%, ${outer} 92%)`;
+  $("glow").style.boxShadow = `0 0 12px 1px ${inner}d9`;
+}
+function breathe(on, quick) {
+  $("glow").style.animation = on && !S.reduceMotion ? `breathe ${quick ? 0.55 : 1.6}s ease-in-out infinite alternate` : "none";
+}
+function setState(s) {
+  state = s; clearTimeout(doneTimer); doneTimer = null;
+  listening = s === "listening";
+  if (!listening) voice(null);
+  if (s !== "working") setProgress(null);
+  $("label").classList.toggle("head", s === "listening" || s === "heard");
+  $("wave").style.display = listening ? "block" : "none";
+  $("shimmer").style.display = s === "working" ? "block" : "none";
+  $("shimmer").style.animation = s === "working" && !S.reduceMotion ? "spin 1.1s linear infinite" : "none";
+  $("pill").classList.toggle("confirm", s === "confirm" || s === "sending" || s === "countdown");
+  const C = { listening: ["#7cf0a4", "#1f9d55", true, true], done: ["#7cf0a4", "#1f9d55", false], error: ["#ff8a7a", "#c8372d", false],
+    paused: ["#9db4ff", "#4a63c8", true, false], guide: ["#c9a2ff", "#7b4fd6", true, true], working: ["#f6a840", "#d8612e", true, true] }[s] ?? ["#f6a840", "#d8612e", true, false];
+  colors(C[0], C[1]); breathe(C[2], C[3]);
+  if (s === "idle") rawText = "";
+  if (s === "done") doneTimer = setTimeout(() => { setState("idle"); layout(true); }, 2000);
+}
+function voice(v) {
+  const c = $("voice");
+  const r0 = Number(c.dataset.r ?? 0), w0 = Number(c.dataset.w ?? 0);
+  if (v == null) { c.setAttribute("opacity", 0); c.setAttribute("r", r0); c.setAttribute("stroke-width", w0); return; }
+  v = Math.max(0, Math.min(1, v));
+  c.setAttribute("opacity", 0.15 + 0.7 * v);
+  // The ring swells with the voice (a scale, so its line thickens too, as on the Mac).
+  const m = S.reduceMotion ? 1 : 1 + 0.55 * v;
+  c.setAttribute("r", r0 * m); c.setAttribute("stroke-width", w0 * m);
+}
+function setProgress(p) {
+  progress = p;
+  const a = $("arc");
+  a.style.transition = S.reduceMotion ? "none" : "stroke-dashoffset .25s, opacity .25s";
+  if (p == null) { a.setAttribute("opacity", 0); a.style.strokeDashoffset = a.dataset.len ?? 0; return; }
+  const len = Number(a.dataset.len ?? 0);
+  a.setAttribute("opacity", 1); a.style.strokeDashoffset = len * (1 - Math.max(0.04, Math.min(1, p)));
+}
+function fx(f) {
+  if (f === "fail") { if (!S.reduceMotion) { const p = $("pill"); p.style.animation = "none"; void p.offsetWidth; p.style.animation = "shake .4s"; } return; }
+  if (f === "done") {
+    const c = $("check"); c.style.transition = "none"; c.setAttribute("opacity", 1);
+    setTimeout(() => { c.style.transition = "opacity .35s"; c.setAttribute("opacity", 0); }, 900);
+    if (!S.reduceMotion) pop("pop .45s ease-out");
+  }
+  if (f === "wake" && !S.reduceMotion) pop("wake .5s ease-out");
+}
+function pop(anim) {
+  const w = $("orbwrap"); w.style.animation = "none"; void w.offsetWidth; w.style.animation = anim;
+}
+
+// ---- layout (PillView.glassWidth / layout, BubbleView.glassSize)
+function labelText() { return fast && rawText && !rawText.startsWith("⚡") ? "⚡ " + rawText : rawText; }
+function buttonsWidth() { return actions.reduce((s, a) => s + Math.ceil(textW(a.title, btnFont(), 600)) + Math.round(20 * Math.max(S.scale, S.textScale)) + 6, 0); }
+function glassWidth(collapsed) {
+  if (collapsed) return H();
+  const t = labelText(), text = t ? Math.ceil(textW(t, labelFont(), 500)) + 2 : 0;
+  const w = 13 * k() + orbSide() + 9 * k() + (listening ? Math.round(25 * k()) + 9 * k() : 0) + text + 15 * k() + (actions.length ? buttonsWidth() + 6 : 0);
+  return Math.min(actions.length ? maxWidth() + Math.round(120 * Math.max(S.scale, S.textScale)) : maxWidth(), Math.max(H(), Math.ceil(w)));
+}
+let bubbleText = "", bubbleSize = null, hidden = true; // shown at the page's first button command, as on the Mac
+function bubbleGlass(s) {
+  const b = $("btext"); b.style.fontSize = bubbleFont() + "px"; b.textContent = s;
+  const probe = document.createElement("div");
+  Object.assign(probe.style, { position: "absolute", visibility: "hidden", display: "inline-block", fontFamily: getComputedStyle(document.body).fontFamily, fontSize: bubbleFont() + "px", lineHeight: "1.25", maxWidth: (maxWidth() - 24) + "px", overflowWrap: "anywhere", whiteSpace: "normal" });
+  probe.textContent = s; document.body.appendChild(probe);
+  const lineH = bubbleFont() * 1.25, h = Math.min(probe.offsetHeight, Math.ceil(lineH * 6)), w = probe.offsetWidth; probe.remove();
+  return { w: Math.min(maxWidth(), Math.ceil(w) + 1 + 24), h: Math.ceil(h) + 16 };
+}
+// The glass sits in the window's bottom corner on the anchor's side (right, or left when snapped
+// left), PAD from the edges, so the app can resize the window under it without anything jumping.
+// The app keeps that corner on the anchor (Pill.swift's anchor: the glass's bottom corner).
+function layout(animated) {
+  const collapsed = state === "idle" || (!labelText() && !listening);
+  const gw = glassWidth(collapsed), gh = H(), o = orbSide(), kk = k();
+  const bw = bubbleSize ? bubbleSize.w : 0, bh = bubbleSize ? bubbleSize.h : 0;
+  const winW = Math.max(gw, bw) + 2 * PAD, winH = gh + 2 * PAD + (bubbleSize ? bh + GAP : 0);
+  const side = S.alignLeft ? "left" : "right", other = S.alignLeft ? "right" : "left";
+  const p = $("pill");
+  p.classList.toggle("anim", !!animated && !S.reduceMotion);
+  Object.assign(p.style, { [side]: PAD + "px", [other]: "auto", bottom: PAD + "px", width: gw + "px", height: gh + "px" });
+  // orb
+  const ox = collapsed ? (gw - o) / 2 : 13 * kk, oy = (gh - o) / 2;
+  Object.assign($("orbwrap").style, { left: ox + "px", top: oy + "px", width: o + "px", height: o + "px" });
+  const w = Math.max(1.5, o / 9), r = o / 2 + w * 1.6, pad = (r + w) * 1.6; // room for the swollen ring
+  const svg = $("rings"); Object.assign(svg.style, { left: -(pad - o / 2) + "px", top: -(pad - o / 2) + "px", width: 2 * pad + "px", height: 2 * pad + "px" });
+  svg.setAttribute("viewBox", `0 0 ${2 * pad} ${2 * pad}`);
+  const v = $("voice"); v.setAttribute("cx", pad); v.setAttribute("cy", pad); v.dataset.r = r; v.dataset.w = w; if (!listening) { v.setAttribute("r", r); v.setAttribute("stroke-width", w); } 
+  const a = $("arc"), len = 2 * Math.PI * r; // from the top, clockwise
+  a.setAttribute("d", `M ${pad} ${pad - r} a ${r} ${r} 0 1 1 -0.001 0`); a.setAttribute("stroke-width", w);
+  a.style.strokeDasharray = len; a.dataset.len = len; if (progress == null) a.style.strokeDashoffset = len;
+  const c = $("check"), cw = Math.max(1.5, o / 7), off = pad - o / 2;
+  c.setAttribute("d", `M ${off + o * 0.24} ${off + o * 0.48} L ${off + o * 0.43} ${off + o * 0.68} L ${off + o * 0.78} ${off + o * 0.30}`); c.setAttribute("stroke-width", cw);
+  // wave
+  let x = ox + o + 9 * kk;
+  const ww = Math.round(25 * kk), wh = Math.round(16 * kk);
+  if (listening && !collapsed) { Object.assign($("wave").style, { left: x + "px", top: (gh - wh) / 2 + "px", width: ww + "px", height: wh + "px", display: "block" }); x += ww + 9 * kk; }
+  else $("wave").style.display = "none";
+  // buttons, right to left; made again only when they change, so a dwell in progress isn't restarted
+  // by the page's updates (a countdown sends one a second), and a button that goes stops its dwell
+  const key = JSON.stringify(actions);
+  if (key !== builtActions) {
+    builtActions = key;
+    document.querySelectorAll(".btn").forEach((b) => { undwell(b); b.remove(); });
+    actions.slice().reverse().forEach((act, ri) => {
+      const b = document.createElement("div"); b.className = "btn" + (ri === 0 ? " primary" : ""); b.textContent = act.title; b.dataset.id = act.id;
+      const d = document.createElement("span"); d.className = "dwell"; b.prepend(d);
+      b.addEventListener("pointerdown", (e) => { e.stopPropagation(); });
+      b.addEventListener("pointerup", (e) => { e.stopPropagation(); });
+      b.addEventListener("click", (e) => { e.stopPropagation(); if (b.isConnected) send({ ev: "pill_click", data: { button: act.id } }); });
+      b.addEventListener("pointerenter", () => dwell(b, act.id)); b.addEventListener("pointerleave", () => undwell(b));
+      p.appendChild(b);
+    });
+  }
+  let right = gw - 6;
+  [...document.querySelectorAll(".btn")].forEach((b) => {
+    const bw2 = Math.ceil(textW(b.textContent, btnFont(), 600)) + Math.round(20 * Math.max(S.scale, S.textScale)), bh2 = btnH();
+    Object.assign(b.style, { right: gw - right + "px", top: (gh - bh2) / 2 + "px", width: bw2 + "px", height: bh2 + "px", lineHeight: bh2 + "px", fontSize: btnFont() + "px", display: collapsed ? "none" : "block" });
+    right -= bw2 + 6;
+  });
+  const lab = $("label"); lab.style.fontSize = labelFont() + "px";
+  lab.innerHTML = ""; const span = document.createElement("span"); span.textContent = labelText(); lab.appendChild(span);
+  const labelEnd = actions.length ? right - 4 : gw - 13 * kk, lh = Math.ceil(labelFont() * 1.35);
+  Object.assign(lab.style, { left: x + "px", top: (gh - lh) / 2 + "px", width: Math.max(0, labelEnd - x) + "px", height: lh + "px", lineHeight: lh + "px", display: collapsed ? "none" : "block" });
+  // bubble: on the same side, GAP above the glass (Pill.followBubble)
+  const bub = $("bubble");
+  if (bubbleSize) Object.assign(bub.style, { display: "block", [side]: PAD + "px", [other]: "auto", bottom: PAD + gh + GAP + "px", width: bw + "px", height: bh + "px" });
+  // The app sizes the window and lets the pointer through everywhere but the glass and the bubble.
+  send({ ev: "layout", w: winW, h: winH, gw, gh, bw, bh, gap: GAP, pad: PAD, hidden });
+}
+function showBubble(s, ms) {
+  clearTimeout(bubbleTimer); bubbleTimer = null;
+  bubbleText = s; bubbleSize = bubbleGlass(s);
+  $("bubble").style.display = "block"; requestAnimationFrame(() => $("bubble").classList.add("on"));
+  layout(false);
+  if (ms > 0) bubbleTimer = setTimeout(hideBubble, ms);
+}
+function hideBubble() {
+  clearTimeout(bubbleTimer); bubbleTimer = null;
+  if (!bubbleSize) return;
+  $("bubble").classList.remove("on");
+  setTimeout(() => { if (!$("bubble").classList.contains("on")) { bubbleSize = null; bubbleText = ""; $("bubble").style.display = "none"; layout(false); } }, 250);
+}
+
+// ---- waveform (WaveView.tick at 30 fps)
+const mult = [0.55, 0.85, 1.0, 0.8, 0.5], speed = [7.1, 9.3, 6.2, 8.4, 10.6];
+setInterval(() => {
+  if (!listening) return;
+  shown += (level - shown) * (level > shown ? 0.6 : 0.18);
+  const now = performance.now() / 1000, wv = $("wave"), h = wv.clientHeight, minH = 3, u = Math.max(1, wv.clientWidth / 25);
+  [...wv.children].forEach((b, i) => {
+    const wobble = 0.65 + 0.35 * Math.sin(now * speed[i] + i);
+    const v = Math.min(1, Math.max(0.06, shown * 1.6 * mult[i] * wobble)), bh = minH + (h - minH) * v;
+    Object.assign(b.style, { left: i * 5.5 * u + "px", top: (h - bh) / 2 + "px", width: 3 * u + "px", height: bh + "px" });
+  });
+}, 1000 / 30);
+
+// ---- dwell-to-click (pill_dwell_ms, for head and eye pointers)
+const dwellT = new WeakMap();
+function dwell(b, id) {
+  if (!(S.dwellMs > 0)) return;
+  const st = performance.now(), bar = b.querySelector(".dwell");
+  const t = setInterval(() => {
+    const f = Math.min(1, (performance.now() - st) / S.dwellMs); bar.style.width = f * 100 + "%";
+    if (!b.isConnected) { undwell(b); return; }
+    if (f >= 1) { undwell(b); send({ ev: "pill_click", data: { button: id } }); }
+  }, 1000 / 30);
+  dwellT.set(b, t);
+}
+function undwell(b) { clearInterval(dwellT.get(b)); const bar = b.querySelector(".dwell"); if (bar) bar.style.width = "0"; }
+
+// ---- gestures (PillView.mouseDown/Dragged/Up): long press = talk, double click = repeat, drag = move
+let down = null, longT = null, single = null, longFired = false, lastUp = -Infinity;
+// pill_hover comes from the app, which watches the pointer over the glass even while it lets clicks through.
+$("pill").addEventListener("pointerdown", (e) => {
+  if (e.button === 2) { send({ ev: "pill_click", data: { button: "right" } }); send({ ev: "menu", guide, fast, muted: menu.muted, models: menu.models, model: menu.model }); return; }
+  if (e.button !== 0) return;
+  down = { x: e.screenX, y: e.screenY }; dragging = null; longFired = false; clearTimeout(longT);
+  $("pill").setPointerCapture(e.pointerId); // a drag keeps its pointer although the window moves under it
+  longT = setTimeout(() => { if (down) { longFired = true; clearTimeout(single); send({ ev: "pill_click", data: { button: "long" } }); } }, 500);
+});
+let dragging = null;
+$("pill").addEventListener("pointermove", (e) => {
+  if (dragging) { send({ ev: "move", dx: e.screenX - dragging.x, dy: e.screenY - dragging.y }); dragging = { x: e.screenX, y: e.screenY }; return; }
+  if (!down || Math.hypot(e.screenX - down.x, e.screenY - down.y) < 3) return;
+  clearTimeout(longT); clearTimeout(single);
+  // The app moves the window with the pointer, then snaps it to the nearer side of the screen.
+  send({ ev: "move", dx: e.screenX - down.x, dy: e.screenY - down.y }); dragging = { x: e.screenX, y: e.screenY }; down = null;
+});
+$("pill").addEventListener("pointerup", (e) => {
+  if (e.button !== 0) return;
+  clearTimeout(longT);
+  if (dragging) { dragging = null; send({ ev: "dragend" }); return; }
+  const was = down; down = null;
+  if (!was || longFired) return;
+  // Two clicks within the system's double-click time are "double" (pointer events carry no click
+  // count in WebView2); one click waits min(0.35 s, that time) to be sure it isn't the first of two.
+  const now = performance.now();
+  if (now - lastUp <= S.dblMs) { lastUp = -Infinity; clearTimeout(single); send({ ev: "pill_click", data: { button: "double" } }); return; }
+  lastUp = now;
+  single = setTimeout(() => send({ ev: "pill_click", data: { button: "left" } }), Math.min(350, S.dblMs));
+});
+const endDrag = () => { clearTimeout(longT); down = null; if (dragging) { dragging = null; send({ ev: "dragend" }); } };
+$("pill").addEventListener("pointercancel", endDrag);
+$("pill").addEventListener("lostpointercapture", endDrag);
+$("bubble").addEventListener("pointerup", () => send({ ev: "pill_click", data: { button: "bubble" } }));
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// ---- what the app calls
+window.P = {
+  update(a) {
+    if (a.visible === false) { hidden = true; document.body.style.display = "none"; send({ ev: "layout", hidden: true }); return; }
+    if (hidden) { hidden = false; document.body.style.display = ""; }
+    if (typeof a.guide === "boolean") guide = a.guide;
+    if (typeof a.state === "string") setState(a.state);
+    if (typeof a.fast === "boolean") fast = a.fast;
+    if (typeof a.text === "string") rawText = a.text;
+    if (typeof a.level === "number") level = a.level;
+    if (a.menu) menu = { models: a.menu.models ?? [], model: a.menu.model ?? "", muted: !!a.menu.muted };
+    if ("progress" in a) setProgress(typeof a.progress === "number" ? a.progress : null);
+    if (Array.isArray(a.actions)) actions = a.actions.filter((x) => x && x.id && x.title);
+    else if (a.state != null) actions = [];
+    if (typeof a.fx === "string") fx(a.fx);
+    layout(true);
+    if ("bubble" in a) { if (a.bubble) showBubble(String(a.bubble), Number(a.bubble_ms) || 0); else hideBubble(); }
+  },
+  level(l) { level = Math.max(0, Math.min(1, l)); if (listening) voice(level); },
+  settings(s) { Object.assign(S, s); document.body.classList.toggle("hc", !!S.highContrast); if (bubbleSize) bubbleSize = bubbleGlass(bubbleText); layout(true); },
+  metrics() { return { scale: S.scale, text_scale: S.textScale, orb_scale: S.orbScale, height: H(), orb: orbSide(), label_font: labelFont(), bubble_font: bubbleFont(), button_font: btnFont(), max_width: maxWidth() }; },
+};
+setState("idle"); layout(false);
+send({ ev: "ready" });
+</script></body></html>
