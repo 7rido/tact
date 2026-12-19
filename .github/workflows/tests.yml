@@ -30,3 +30,17 @@ jobs:
           done
       - name: Smoke scenarios (tests/run_smoke.sh)
         run: tests/run_smoke.sh
+
+  # The Swift helper and Tact.app's program, built as on the owner's Mac (macOS 26 SDK: the helper uses
+  # its speech APIs). Built only, not signed or run: running needs the Mac's privacy permissions.
+  helper:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the helper and Tact.app's program (swift build -c release)
+        working-directory: antdrive-helper-swift
+        run: |
+          swift --version
+          swift build -c release 2>&1 | tee build.log
+          ! grep -E ": error:" build.log
