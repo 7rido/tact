@@ -255,8 +255,8 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     process.exit(0);
   }
   if (process.env.SCENARIO === "28") {
-    // Speech heard without "Hey Tact" that Tact can't make out (a video, people nearby): no spoken
-    // question, no answer awaited, back to waiting for "Hey Tact". After "Hey Tact", as before.
+    // Speech heard without "Hey Tact" that Tact can't make out (a video, people nearby, or the user
+    // misheard): no spoken question, no answer awaited, and it keeps listening. After "Hey Tact", as before.
     const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
     const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
     document.getElementById("voice").checked = true;
@@ -274,9 +274,11 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     await hear("and then it all went sideways at the market.");
     t("a follow-up heard without Hey Tact still goes to the model (the window after a reply)", started() === n0 + 1, `${started() - n0} started`);
     t("  its 'only caught' reply is not spoken, and the log marks it unheard", spoken() === s0 && lastLog().metrics?.unheard === true, `${spoken() - s0} spoken`);
-    n0 = started();
-    await hear("and the weather was lovely the whole week.");
-    t("  then Tact waits for Hey Tact: the next stray sentence never reaches the model", started() === n0, `${started() - n0} started`);
+    n0 = started(); s0 = spoken();
+    reply("Okay, opening the example notes.");
+    await hear("and now open the example notes.");
+    const next = (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    t("  Tact keeps listening: the user's next words still reach the model, with no stale question glued on", started() === n0 + 1 && !/You asked/.test(next) && spoken() === s0 + 1, JSON.stringify(next).slice(0, 80));
     s0 = spoken(); n0 = started();
     reply("Opened the example notes.");
     await hear("Hey Tact, open the example notes.");
