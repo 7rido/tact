@@ -78,10 +78,11 @@ mute, remembered tasks, or hiding it in the menu bar.
 - "What do you remember?"
 - "Show me how to make a new folder"
 - "Learn my voice"
-- "Mute"
+- "Mute" (or "put yourself on mute", "go quiet", "turn off your mic"): Tact stops listening until "Hey Tact"
 - "Do it" / "Cancel"
 
-When Tact needs your permission (sending, deleting, submitting), it asks out loud: say "do it" or
+Right after Tact replies you can carry on without "Hey Tact" for about 25 seconds ("and the other one", "do it
+again"). When Tact needs your permission (sending, deleting, submitting), it asks out loud: say "do it" or
 "cancel". Anything that costs money needs "yes, pay it". Escape twice, or "stop", stops anything.
 
 <p align="center">

@@ -3561,10 +3561,16 @@ const agent = {
       const sayKept = m.fileRead ? "(an answer from your files: not kept)" : say;
       // Speech heard without "Hey Tact" (only in the open window after a reply) that Tact couldn't
       // make out, and did nothing about: not spoken, not a question waiting for an answer, not kept
-      // in the conversation, and Tact goes back to waiting for "Hey Tact". Otherwise a video or
-      // people nearby kept it talking: on 19 Dec a third of planned tasks ended in a question back.
-      const unheard = this.voiceTurn?.woke === false && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
+      // in the conversation. Otherwise a video or people nearby kept it asking questions back: on
+      // 19 Dec a third of planned tasks ended in one. It still listens (see below).
+      // Only when the turn before wasn't a conversation with the user: right after a command Tact
+      // carried out, or a request that began with "Hey Tact", misheard words are most likely the
+      // user's own, and a question back ("Did you mean Chrome or Safari?") must be heard and
+      // answered (owner's Mac, 19 Dec).
+      const inTalk = !!(this.prevTurn && (this.prevTurn.acted || this.prevTurn.woke) && Date.now() - this.prevTurn.at < 60000);
+      const unheard = this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
       if (unheard) m.unheard = true;
+      if (!m.dry && !m.guide) this.prevTurn = { acted: m.steps > 0, woke: this.voiceTurn?.woke !== false, at: Date.now() };
       ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
       if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
@@ -3598,10 +3604,12 @@ const agent = {
       this.filesMade = null;
       this.undoApproved = false; this.lastTrace = null; this.lastTarget = null; early = null;
       pendingQuestion = !unheard && /\?\s*$/.test(say) ? { task: task.split("\n(You asked:")[0], question: say, at: Date.now() } : null;
-      if (unheard) { caption(NOT_HEARD, "me"); awakeUntil = 0; heardWoke = false; pushPill(); }
+      // It keeps listening: the words it couldn't make out were often the user's own, misheard mid-
+      // conversation (owner's Mac, 19 Dec: going back to waiting for "Hey Tact" there dropped what came next).
+      if (unheard) { caption(NOT_HEARD, "me"); pushPill(); }
       else if (say) speak(say);
       // The follow-up needs no "Hey Tact" for a while after a reply: 25 s (45 s picked up a video's talk).
-      if (WAKE() && !mutedHard && !unheard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000);
+      if (WAKE() && !mutedHard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000);
       this.voiceTurn = null;
     }
   },
@@ -4406,11 +4414,14 @@ function earlyLead(text) {
 
 // When Tact's last reply was a question, the next thing the user says answers it.
 let pendingQuestion = null; // { task, question }
-function withPendingQuestion(text) {
-  const q = pendingQuestion; pendingQuestion = null;
+// The words as an answer to Tact's open question (if one is open), without closing it: the plan
+// made while the user is still talking is made from exactly what the task will be.
+function pendingWrap(text) {
+  const q = pendingQuestion;
   if (!q || Date.now() - q.at > 120000) return text;
   return `${q.task}\n(You asked: "${q.question}". The user answered: "${text}")`;
 }
+function withPendingQuestion(text) { const t = pendingWrap(text); pendingQuestion = null; return t; }
 
 // Keys that only move focus, the selection or the view: arrows (with any modifiers), Tab, Escape,
 // Page Up/Down, Home/End, cmd+1..4 (view switches), cmd+t (Calendar's Today; a new tab elsewhere).
@@ -4512,7 +4523,7 @@ let heardWoke = false, voiceTurn = null;
 // Tact's own words when it couldn't make out what it heard (measured on the owner's Mac, 17-19 Dec:
 // these replies, after speech heard without "Hey Tact", were mostly a video or people nearby).
 const UNHEARD_SAY = /\b(?:didn't|did not|couldn't|could not)\s+(?:quite\s+)?(?:catch|make out|hear|understand)\b|\bonly\s+(?:caught|heard|got)\b|\bstill only catching\b|\bnot sure what you(?:'d| would)?\s*(?:mean|meant|like|want)|\b(?:someone else|other people)\b[^.?!]*\b(?:talking|speaking|nearby)\b|\bbackground (?:audio|talk|speech|noise|sound)\b|\bpicking up\b[^.?!]*\b(?:video|tv|audio|sound)\b/i;
-const NOT_HEARD = 'Didn\'t catch that. Say "Hey Tact" and try again.';
+const NOT_HEARD = "Didn't catch that. Say it again?";
 // The recogniser is told to expect "Tact" (helper 0.15.2), but still hears it as "duck", "tack" or
 // "that" at times (measured on the owner's Mac, 18 Dec: "Hey, Duck.", "Hey, that."). Sounds close to
 // it count when a request follows; a few more count only said alone, where a mistake costs little.
@@ -4747,14 +4758,17 @@ helper.on("stt_speech_start", () => { if (heardTimer) scheduleHeard(1600); });
 let spec = null;
 function speculate(text) {
   spec?.ctrl.abort(); spec = null;
-  if (!CONVERSATION || agent.running || pendingQuestion || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
+  // An answer to Tact's question is planned ahead too, as the answer it is (owner's logs, 18-19 Dec:
+  // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
+  if (!CONVERSATION || agent.running || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
   if (guideFor(text) || dryFor(text)) return; // guide and dry-run plans are drawn, not run
   if (tactic(text, lastObs) || leadAction(text) || macros[macroKey(text)]) return; // those are instant anyway
-  const s = { text, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(text) };
+  const task = pendingWrap(text);
+  const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {
     s.obs = await observe({ image: false });
     if (s.obs.elements.length < MIN_ELEMENTS_TEXT_ONLY) throw new Error("needs a screenshot");
-    await planStream({ task: text, history: [], obs: s.obs, imageBlob: null, signal: s.ctrl.signal, quick: s.quick,
+    await planStream({ task: s.task, history: [], obs: s.obs, imageBlob: null, signal: s.ctrl.signal, quick: s.quick,
       onLine: (l) => (s.sink ? s.sink(l) : s.lines.push(l)) });
   })();
   s.done.catch(() => {});
@@ -4774,8 +4788,12 @@ function scheduleHeard(ms) {
     caption(text, "you");
     const sp = spec; spec = null;
     if (agent.running) { sp?.ctrl.abort(); agent.correct(text); }
-    else if (sp && sp.text === text && sp.obs) { voiceTurn = { woke }; agent.run(text, sp); }
-    else { sp?.ctrl.abort(); voiceTurn = { woke }; agent.run(withPendingQuestion(text)); }
+    else {
+      const task = withPendingQuestion(text);
+      voiceTurn = { woke };
+      if (sp && sp.text === text && sp.task === task && sp.obs) agent.run(task, sp);
+      else { sp?.ctrl.abort(); agent.run(task); }
+    }
   }, ms);
 }
 const micError = (e) => ui.status(e.code === "not_implemented" ? "Voice input needs the newer helper: type the task"
