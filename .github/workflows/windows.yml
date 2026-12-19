@@ -112,9 +112,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Tact-Windows
-      - name: Publish the release
+      - name: Put the zip on the release (made here if the tag has none yet)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" Tact-Windows.zip --repo "$GITHUB_REPOSITORY" --title "Tact $GITHUB_REF_NAME" \
-            --notes "Tact for Windows (Tact-Windows.zip). Not code-signed: Windows SmartScreen will warn the first time. See README.txt inside. The Mac version is built from source (see the repository README)."
+          # Releases may also be made by hand with the Mac .dmg: then this only adds (or replaces) the
+          # Windows zip with the one built and checked on Windows.
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Tact $GITHUB_REF_NAME" \
+              --notes "Tact for Windows (Tact-Windows.zip). Not code-signed: Windows SmartScreen will warn the first time. See README.txt inside."
+          gh release upload "$GITHUB_REF_NAME" Tact-Windows.zip --clobber --repo "$GITHUB_REPOSITORY"
