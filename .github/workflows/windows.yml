@@ -52,6 +52,9 @@ jobs:
           Copy-Item target/debug/antdrive-helper.exe lookonly/helper/
           Copy-Item tests/look-only-check.ps1 lookonly/
           powershell -ExecutionPolicy Bypass -File lookonly/look-only-check.ps1
+      - name: Tact.exe end to end (WebView2, the page, the real helper, a stand-in for Claude's API)
+        shell: bash
+        run: python tests/run_shell_mac.py "$RUNNER_TEMP/tact-shell"
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -59,6 +62,9 @@ jobs:
           name: windows-look-only
           path: |
             windows/lookonly/look-only-result.txt
+            ${{ runner.temp }}/tact-shell/shell.log
+            ${{ runner.temp }}/tact-shell/pill.jsonl
+            ${{ runner.temp }}/tact-shell/home/Library/Logs/Antdrive/
           if-no-files-found: ignore
 
   # Tact-Windows.zip, put together as windows/build.sh does on a Mac, but built here with Windows'
