@@ -24,6 +24,12 @@ public static class Wins {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint op);
+  // SRCCOPY | CAPTUREBLT: layered windows (the floating button is one) are in the picture too.
+  // (Graphics.CopyFromScreen refuses CaptureBlt in Windows PowerShell's .NET.)
+  public static void Grab(IntPtr to, int x, int y, int w, int h) { IntPtr s = GetDC(IntPtr.Zero); BitBlt(to, 0, 0, w, h, s, x, y, 0x00CC0020 | 0x40000000); ReleaseDC(IntPtr.Zero, s); }
   public static List<string> Of(uint want) {
     var o = new List<string>();
     EnumWindows((h, l) => { uint pid; GetWindowThreadProcessId(h, out pid); if (pid == want) {
@@ -37,7 +43,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 function Shot($name) {
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size, ([System.Drawing.CopyPixelOperation]::SourceCopy -bor [System.Drawing.CopyPixelOperation]::CaptureBlt))  # CaptureBlt: layered windows (the button) too
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $hdc = $g.GetHdc(); [Wins]::Grab($hdc, $b.Left, $b.Top, $b.Width, $b.Height); $g.ReleaseHdc($hdc)
   $bmp.Save((Join-Path $Out $name), [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()
 }
 $p = Start-Process -FilePath (Join-Path $work (Split-Path $Exe -Leaf)) -WorkingDirectory $work -PassThru
