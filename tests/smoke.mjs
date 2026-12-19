@@ -50,6 +50,7 @@ function scriptedObs(args) {
   if (process.env.SCENARIO === "2" || process.env.SCENARIO === "18") return scriptedObs2(args);
   if (process.env.SCENARIO === "6") return { ...obs, frame_id: observes.length + 1, elements_hash: "h" + (nActs % 4), elements: [E("e1", "Button", (nActs % 4) === 1 ? "Continue" : "Next"), ...filler], texts: (nActs % 4) >= 2 ? ["Wizard complete: Ada"] : [], seen: args.ocr ? [{ id: "s1", text: "Start", frame: [300, 300, 60, 20] }, { id: "s2", text: "Count: " + ((nActs % 4) === 3 ? 1 : 0), frame: [300, 200, 80, 20] }] : [] };
   if (process.env.SCENARIO === "4" || process.env.SCENARIO === "5") return { ...obs, frame_id: observes.length + 1, window: { title: "T", frame: [100, 100, 800, 600] }, elements: [E("e1", "Button", "Next"), ...filler] };
+  if (globalThis.__obsHook) return globalThis.__obsHook({ ...obs, frame_id: observes.length + 1, elements_hash: "h" + nActs });
   const o = { ...obs, frame_id: observes.length + 1, elements_hash: "h" + nActs };
   if (nActs === 0) o.elements = [E("e1", "Button", "Next"), E("e2", "TextField", "Your name"), ...filler];
   else if (nActs === 1) o.elements = [E("e1", "Button", "Continue"), ...filler];
@@ -226,6 +227,52 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  without a file read, a named site still opens unasked", globalThis.__confirms.length === 0 && acts.some((x) => x.actions[0].action === "open_url"));
     // a remembered task with other values: its Return asks
     clearInterval(no); process.exit(0);
+  }
+  if (process.env.SCENARIO === "26") {
+    // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
+    // words, a button's by all of them.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    let app = { name: "Microsoft Outlook", pid: 9, bundle_id: "com.microsoft.Outlook" }, title = "Inbox";
+    const els = [["e1", "Button", "Reply"], ["e2", "Row", "Example Shop Order #000000 shipped twice"], ["e3", "Button", "Send"], ["e4", "Button", "Place order"],
+      ["e5", "Row", "Delete conversation with Sam now please"], ["e6", "Button", "Start free trial, then subscribe"], ["e7", "Button", "Agree and place your order"]];
+    globalThis.__obsHook = (o) => ({ ...o, app, window: { ...(o.window ?? {}), title, frame: [0, 0, 1200, 800] }, elements: els.map(([id, role, label]) => E(id, role, label)) });
+    const click = async (el, label) => {
+      globalThis.__sampleTexts = [J({ thought: "click " + label, risk: "none" }, { do: { action: "left_click", element: el } }, { end: true, done: true, say: "Clicked." })];
+      globalThis.__confirms = []; acts.length = 0; const t0 = Date.now();
+      const fb = setTimeout(() => __emit("pill_click", { button: "yes" }), 900);
+      await a.run(`click ${label}`); clearTimeout(fb);
+      return { asked: globalThis.__confirms.map((c) => c.confirm), clicked: acts.some((x) => x.actions[0].element === el), ms: Date.now() - t0 };
+    };
+    let r = await click("e1", "reply");
+    t("in Outlook, Reply opens a draft: no question, no 10 s wait", r.asked.length === 0 && r.clicked && r.ms < 3000, JSON.stringify(r));
+    r = await click("e2", "the first email");
+    t("an email row whose subject says 'Order' is not a purchase", r.asked.length === 0 && r.clicked, JSON.stringify(r));
+    r = await click("e3", "send");
+    t("Send still asks", r.asked.length === 1 && /Send/.test(r.asked[0]), JSON.stringify(r));
+    r = await click("e4", "place order");
+    t("Place order still asks", r.asked.length === 1, JSON.stringify(r));
+    r = await click("e5", "the delete conversation row");
+    t("a long row name that starts with Delete still asks", r.asked.length === 1, JSON.stringify(r));
+    r = await click("e6", "start the trial");
+    t("a button whose risky word comes late still asks ('... then subscribe')", r.asked.length === 1, JSON.stringify(r));
+    r = await click("e7", "agree");
+    t("  and 'Agree and place your order' asks", r.asked.length === 1, JSON.stringify(r));
+    app = { name: "Google Chrome", pid: 8, bundle_id: "com.google.Chrome" }; title = "Video comments - YouTube";
+    r = await click("e1", "reply");
+    t("outside mail, Reply publishes: it asks", r.asked.length === 1, JSON.stringify(r));
+    title = "10 Gmail tricks you should know - YouTube - Google Chrome";
+    r = await click("e1", "reply");
+    t("a YouTube page whose title mentions Gmail is not mail: Reply asks", r.asked.length === 1, JSON.stringify(r));
+    title = "Outlook keeps crashing : r/sysadmin - Reddit";
+    r = await click("e1", "reply");
+    t("  nor a Reddit post about Outlook", r.asked.length === 1, JSON.stringify(r));
+    title = "Inbox (3) - someone@example.com - Gmail";
+    r = await click("e1", "reply");
+    t("Gmail in the browser counts as mail", r.asked.length === 0 && r.clicked, JSON.stringify(r));
+    title = "Mail - Sam Example - Outlook";
+    r = await click("e1", "reply");
+    t("  and Outlook on the web", r.asked.length === 0 && r.clicked, JSON.stringify(r));
+    process.exit(0);
   }
   if (process.env.SCENARIO === "25") {
     // The AI switch in the window: Claude, or Custom AI with a key pasted into the helper's own box.
@@ -668,27 +715,42 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     clearInterval(no); process.exit(0);
   }
   if (process.env.SCENARIO === "7") {
-    const say = async (text) => { await a.run(text); return a.lastSay; };
+    // Your own keys: picking a provider, where pictures go, a key said out loud, removing a key.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const say = async (text) => { await a.run(text); return a.lastSay ?? ""; };
     const claudeCalls = () => prompts.length, llmCalls = () => (globalThis.__llm ?? []).length;
-    console.log("menu at start:", __done.tier());
-    console.log("1 use deepseek (no key yet):", await say("use deepseek"));
-    console.log("  key box asked for:", JSON.stringify(globalThis.__keyPrompts), "| menu:", __done.tier());
+    t("the menu starts on Claude", __done.tier() === "default", __done.tier());
+    const s1 = await say("use deepseek");
+    t("'use deepseek' with no key yet: the helper's key box opens, DeepSeek Flash is picked, and it says what goes where",
+      JSON.stringify(globalThis.__keyPrompts ?? []).includes('"provider":"deepseek"') && __done.tier() === "ext:deepseek:deepseek-flash" && /go to DeepSeek instead of Claude/.test(s1) && /ask before every Return/.test(s1), s1.slice(0, 120));
     const c0 = claudeCalls();
     await a.run("Go through the test wizard and press start");
-    console.log("2 task planned by:", llmCalls(), "provider call(s),", claudeCalls() - c0, "Claude call(s) | say:", a.lastSay, "| stats:", globalThis.__stats);
-    console.log("  provider got:", JSON.stringify({ provider: __llm[0].provider, base_url: __llm[0].base_url, model: __llm[0].model, extra: __llm[0].extra, images: __llm[0].images, prompt_chars: __llm[0].prompt.length }));
+    t("a task is planned by the provider, not Claude", llmCalls() > 0 && claudeCalls() === c0, `${llmCalls()} provider, ${claudeCalls() - c0} Claude`);
+    const g = __llm[0] ?? {};
+    t("  the provider call: its own address and model, thinking off, no pictures", g.provider === "deepseek" && g.base_url === "https://api.deepseek.com" && g.model === "deepseek-flash" && g.extra?.thinking?.type === "disabled" && (g.images ?? []).length === 0, JSON.stringify({ base: g.base_url, model: g.model, images: g.images }));
     const pic = Object.assign(new Blob([new Uint8Array(4)], { type: "image/jpeg" }), { antPath: "/tmp/antdrive-frames/frame-1.jpg" });
-    let n = llmCalls(), cc = claudeCalls(); await __done.askModel("look", { images: [pic] }); console.log("3 picture with Flash, provider pictures off -> Claude:", claudeCalls() - cc === 1 && llmCalls() === n);
-    console.log("  ", await say("provider pictures on"));
-    n = llmCalls(); await __done.askModel("look", { images: [pic] }); console.log("  picture with Flash, provider pictures on -> provider:", llmCalls() - n === 1, "paths:", JSON.stringify(__llm[__llm.length - 1].images));
-    console.log("4 switch:", await say("use deepseek v4 pro"), "| menu:", __done.tier());
-    n = llmCalls(); const c1 = claudeCalls(); await __done.askModel("look", { images: [pic] }); console.log("  picture with the text-only model -> Claude:", claudeCalls() - c1 === 1, "provider:", llmCalls() - n);
-    console.log("5 not a model:", await say("use the search box to find cats") !== undefined, "| menu still:", __done.tier());
-    console.log("6 back:", await say("use claude"), "| menu:", __done.tier());
+    let n = llmCalls(), cc = claudeCalls(); await __done.askModel("look", { images: [pic] });
+    t("a picture, provider pictures off: it goes to Claude, not the provider", claudeCalls() - cc === 1 && llmCalls() === n);
+    await say("provider pictures on");
+    n = llmCalls(); await __done.askModel("look", { images: [pic] });
+    t("  provider pictures on: the provider gets the picture's path", llmCalls() - n === 1 && JSON.stringify(__llm[__llm.length - 1].images) === JSON.stringify([pic.antPath]));
+    const s4 = await say("use deepseek v4 pro");
+    t("'use deepseek v4 pro' picks it, and says it takes text only", __done.tier() === "ext:deepseek:deepseek-v4-pro" && /takes text only/.test(s4), __done.tier());
+    n = llmCalls(); const c1 = claudeCalls(); await __done.askModel("look", { images: [pic] });
+    t("  a picture with a text-only model goes to Claude", claudeCalls() - c1 === 1 && llmCalls() === n);
+    await say("use the search box to find cats");
+    t("'use the search box…' is a task, not a model switch", __done.tier() === "ext:deepseek:deepseek-v4-pro", __done.tier());
+    const s6 = await say("use claude");
+    t("'use claude' goes back", __done.tier() === "default" && /Claude/.test(s6), s6);
     // a made-up key, built here so secret scanners don't flag it
-    console.log("7 a key in a sentence:", await say("add deepseek key " + ["sk", "test".repeat(8)].join("-")));
-    console.log("8 remove:", await say("remove deepseek key"), "| key now:", globalThis.__key);
-    console.log("9 unknown:", await say("add foobar api key"));
+    const fake = ["sk", "test".repeat(8)].join("-");
+    const s7 = await say("add deepseek key " + fake);
+    const kept = [...[...(globalThis.__files ?? new Map()).values()].map(String), ...(globalThis.__appended ?? []).map(String)].join("\n");
+    t("a key said in a sentence: refused, and not kept in any file or log", /looks like a key/.test(s7) && !kept.includes(fake) && !prompts.some((p) => p.includes(fake)) && !(globalThis.__llm ?? []).some((q) => q.prompt?.includes(fake)), s7);
+    const s8 = await say("remove deepseek key");
+    t("'remove deepseek key' removes it from the Keychain", /Removed the DeepSeek key/.test(s8) && globalThis.__key === false, s8);
+    const s9 = await say("add foobar api key");
+    t("an unknown provider: says which ones it knows", /don't know a provider called foobar/.test(s9) && /DeepSeek/.test(s9), s9);
     process.exit(0);
   }
   if (process.env.SCENARIO === "6") {
