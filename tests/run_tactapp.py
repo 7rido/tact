@@ -67,9 +67,10 @@ time.sleep(0.8)
 left = subprocess.run(["pgrep", "-fl", "Tact.app/Contents/Helpers"], capture_output=True, text=True).stdout.strip()
 t("quitting the app ends its helper", not left, left[:100])
 mock.terminate()
-# the test's own folder goes to the Trash, through a helper of the test's own
+# the test's own folder goes to the Trash, through the helper inside the Tact.app under test
 sys.path.insert(0, os.path.expanduser("~/AntdriveTests/tools"))
 from hdrive import H
-h = H(); r = h.act({"action": "files", "op": "trash", "path": "~/Antdrive Self-Test"}, settle_ms=0)["results"][0]; h.close()
+h = H((glob.glob(APP + "/Contents/Helpers/Tact Helper.app/Contents/MacOS/*") or [None])[0]); r = h.act({"action": "files", "op": "trash", "path": "~/Antdrive Self-Test"}, settle_ms=0)["results"][0]; h.close()
 t("the test folder went to the Trash", r.get("ok") and not os.path.exists(SBX))
 print("ALL OK" if not bad else f"{bad} FAILED"); print("stderr:", (app.stderr.read() or "")[-400:])
+sys.exit(1 if bad else 0)  # a failed check fails the CI step
