@@ -26,6 +26,8 @@ PLOG = WORK + "/pill.jsonl"
 # Tact.exe -> the page, in the helper's output.
 clicks = [[42000, {"ev": "pill_click", "data": {"button": "right"}}], [10, {"ev": "menu", "guide": False, "fast": False, "muted": False, "models": [], "model": ""}],
           [3000, {"ev": "pill_click", "data": {"button": "double"}}]]
+# On Windows a right-click shows the real menu, which waits for a person: only the double-click there.
+if WIN: clicks = [[45000, {"ev": "pill_click", "data": {"button": "double"}}]]
 env = dict(os.environ, TACT_HOME=HOME, TACT_HIDDEN="1", TACT_TASK="\n".join(tasks), ANTDRIVE_TEST_KEY="test-key", ANTDRIVE_NO_REFOCUS="1",
            TACT_PILL_LOG=PLOG, TACT_TEST_PILL_EVENTS=json.dumps(clicks), TACT_TEST_MENU_PICK="guide",
            TACT_TEST_EVAL=json.dumps([[20000, 'claude.use("desktop").then(d => { d.notification.show({ body: "Tact is waiting for your OK: a test" }); d.Menu.popup([{ label: "First" }, { type: "separator" }, { label: "Pick me", click: () => d.notification.show({ body: "picked from the page menu" }) }]); })']]), TACT_TEST_POPUP_PICK="2")
@@ -47,9 +49,10 @@ time.sleep(1); app.terminate(); mock.terminate()
 R = rows(); ui = [r["ui"] for r in R if "ui" in r]; done = {r["task"].split("\n")[0]: r for r in R if "task" in r and "stats" in r}
 reqs = [json.loads(l) for l in open(REQ)] if os.path.exists(REQ) else []
 bad = 0
-def t(name, ok, extra="", stub_screen=False):
+def t(name, ok, extra="", stub_screen=False, mac_hooks=False):
     global bad
     if stub_screen and WIN: print("skip", name, "(needs the stand-in helper's scripted screen)"); return
+    if mac_hooks and WIN: print("skip", name, "(needs the Mac test build's menu and script hooks)"); return
     bad += 0 if ok else 1; print("ok  " if ok else "FAIL", name, ("| " + str(extra)[:200]) if extra != "" else "")
 say = lambda i: next((r.get("say", "") for r in R if "task" in r and "stats" in r and r["task"].split("\n")[0] == tasks[i]), "(did not finish)")
 t("page started its helper through the shell", any("helper windows v1.7.0-windows" in u for u in ui), ui[:4])
@@ -71,7 +74,7 @@ t("the page drives the button (Tact.exe draws it now)", len(cmds) > 3 and "worki
 # A test run answers its own questions (Cancel) before showing them, so the button's "Needs your OK"
 # state can't come up here: tests/pill_compare.py draws that one (4-asking).
 t("no button click said yes to anything", not any(e.get("data", {}).get("button") == "yes" for e in evs))
-t("menu pick reached the page: Guide mode turned on", any(e.get("event") == "pill_menu" for e in evs) and any(c.get("guide") is True for c in cmds), [c.get("guide") for c in cmds][-3:])
+t("menu pick reached the page: Guide mode turned on", any(e.get("event") == "pill_menu" for e in evs) and any(c.get("guide") is True for c in cmds), [c.get("guide") for c in cmds][-3:], mac_hooks=True)
 t("double-click reached the page (repeat the last task)", any(e.get("data", {}).get("button") == "double" for e in evs) and any("again (double-click)" in u or "no task of mine" in u.lower() for u in ui), [u for u in ui if "double" in u][:2])
 t("the button's answers went back to the page", any(e.get("event") == "pill_click" for e in evs))
 marks = [p["v"] for p in P if p["kind"] == "mark"]; fx = [p["v"] for p in P if p["kind"] == "fx"]
@@ -82,8 +85,8 @@ t("the marks window loaded, drew and went idle (then hides), no script errors", 
 t("out of sight is turned down plainly on Windows", "isn't available on Windows" in say(5), say(5))
 t("task 5, a plain click: done, and its ripple went to Tact.exe's marks", say(4) != "(did not finish)" and any("ripple" in f for f in fx), (say(4), fx[:2]), stub_screen=True)
 notes = [p["v"] for p in P if p["kind"] == "notify"]
-t("a notification from the page reaches Tact.exe (shown from the notification-area icon on Windows)", any(n["body"] == "Tact is waiting for your OK: a test" for n in notes), notes[:3])
-t("the page's own right-click menu: shown natively, and a pick runs the page's callback", any(p["kind"] == "popup" and p["v"]["items"] == 3 for p in P) and any(n["body"] == "picked from the page menu" for n in notes), notes[:3])
+t("a notification from the page reaches Tact.exe (shown from the notification-area icon on Windows)", any(n["body"] == "Tact is waiting for your OK: a test" for n in notes), notes[:3], mac_hooks=True)
+t("the page's own right-click menu: shown natively, and a pick runs the page's callback", any(p["kind"] == "popup" and p["v"]["items"] == 3 for p in P) and any(n["body"] == "picked from the page menu" for n in notes), notes[:3], mac_hooks=True)
 err = [u for u in ui if u.startswith("error") or "Error" in u]
 t("no page errors", not err, err[:3])
 print("ALL OK" if not bad else f"{bad} FAILED"); sys.exit(1 if bad else 0)
