@@ -4406,11 +4406,14 @@ function earlyLead(text) {
 
 // When Tact's last reply was a question, the next thing the user says answers it.
 let pendingQuestion = null; // { task, question }
-function withPendingQuestion(text) {
-  const q = pendingQuestion; pendingQuestion = null;
+// The words as an answer to Tact's open question (if one is open), without closing it: the plan
+// made while the user is still talking is made from exactly what the task will be.
+function pendingWrap(text) {
+  const q = pendingQuestion;
   if (!q || Date.now() - q.at > 120000) return text;
   return `${q.task}\n(You asked: "${q.question}". The user answered: "${text}")`;
 }
+function withPendingQuestion(text) { const t = pendingWrap(text); pendingQuestion = null; return t; }
 
 // Keys that only move focus, the selection or the view: arrows (with any modifiers), Tab, Escape,
 // Page Up/Down, Home/End, cmd+1..4 (view switches), cmd+t (Calendar's Today; a new tab elsewhere).
@@ -4747,14 +4750,17 @@ helper.on("stt_speech_start", () => { if (heardTimer) scheduleHeard(1600); });
 let spec = null;
 function speculate(text) {
   spec?.ctrl.abort(); spec = null;
-  if (!CONVERSATION || agent.running || pendingQuestion || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
+  // An answer to Tact's question is planned ahead too, as the answer it is (owner's logs, 18-19 Dec:
+  // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
+  if (!CONVERSATION || agent.running || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
   if (guideFor(text) || dryFor(text)) return; // guide and dry-run plans are drawn, not run
   if (tactic(text, lastObs) || leadAction(text) || macros[macroKey(text)]) return; // those are instant anyway
-  const s = { text, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(text) };
+  const task = pendingWrap(text);
+  const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {
     s.obs = await observe({ image: false });
     if (s.obs.elements.length < MIN_ELEMENTS_TEXT_ONLY) throw new Error("needs a screenshot");
-    await planStream({ task: text, history: [], obs: s.obs, imageBlob: null, signal: s.ctrl.signal, quick: s.quick,
+    await planStream({ task: s.task, history: [], obs: s.obs, imageBlob: null, signal: s.ctrl.signal, quick: s.quick,
       onLine: (l) => (s.sink ? s.sink(l) : s.lines.push(l)) });
   })();
   s.done.catch(() => {});
@@ -4774,8 +4780,12 @@ function scheduleHeard(ms) {
     caption(text, "you");
     const sp = spec; spec = null;
     if (agent.running) { sp?.ctrl.abort(); agent.correct(text); }
-    else if (sp && sp.text === text && sp.obs) { voiceTurn = { woke }; agent.run(text, sp); }
-    else { sp?.ctrl.abort(); voiceTurn = { woke }; agent.run(withPendingQuestion(text)); }
+    else {
+      const task = withPendingQuestion(text);
+      voiceTurn = { woke };
+      if (sp && sp.text === text && sp.task === task && sp.obs) agent.run(task, sp);
+      else { sp?.ctrl.abort(); agent.run(task); }
+    }
   }, ms);
 }
 const micError = (e) => ui.status(e.code === "not_implemented" ? "Voice input needs the newer helper: type the task"
