@@ -28,8 +28,8 @@ const WIN_RULE = () => ON_WINDOWS ? `THIS COMPUTER IS A WINDOWS PC, not a Mac. W
 
 EDITS = [
     # 1. Know the system from the helper's hello (the Mac helper sends no "os": nothing changes there).
-    ('ui.log(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);',
-     'ui.log(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);\n'
+    ('ui.note(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);',
+     'ui.note(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);\n'
      'const ON_WINDOWS = hello.os === "windows";\n'
      '// The app\'s own sentences in Windows terms (only on Windows). Never used on text that holds data\n'
      '// (file names, what the model said, what was read): those stay as they are.\n'

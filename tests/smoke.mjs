@@ -254,6 +254,48 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("a new task starts without that: its re-plan after a missed check has no picture", pic2.length === 2 && pic2[1] === false, JSON.stringify(pic2));
     process.exit(0);
   }
+  if (process.env.SCENARIO === "28") {
+    // Speech heard without "Hey Tact" that Tact can't make out (a video, people nearby): no spoken
+    // question, no answer awaited, back to waiting for "Hey Tact". After "Hey Tact", as before.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    document.getElementById("voice").checked = true;
+    const spoken = () => sent.filter((c) => c === "speak").length, started = () => (globalThis.__started ?? []).length;
+    const reply = (say) => { globalThis.__sampleTexts = [J({ thought: "talk", risk: "none" }, { end: true, done: true, say })]; };
+    const hear = async (text) => { __emit("stt_utterance", { text }); await sleep2(2300); while (a.running) await sleep2(50); await sleep2(100); };
+    const lastLog = () => JSON.parse([...(globalThis.__appended ?? [])].reverse().find((l) => /"metrics"/.test(l)) ?? "{}");
+    await sleep2(300);
+    let s0 = spoken(), n0 = started();
+    reply("Sorry, I didn't catch that. What would you like me to do?");
+    await hear("Hey Tact, um the blue one");
+    t("after Hey Tact, a reply that didn't catch it is spoken as before", started() === n0 + 1 && spoken() === s0 + 1 && !lastLog().metrics?.unheard, `${started() - n0} started, ${spoken() - s0} spoken`);
+    s0 = spoken(); n0 = started();
+    reply("I only caught 'sideways'. What should I do?");
+    await hear("and then it all went sideways at the market.");
+    t("a follow-up heard without Hey Tact still goes to the model (the window after a reply)", started() === n0 + 1, `${started() - n0} started`);
+    t("  its 'only caught' reply is not spoken, and the log marks it unheard", spoken() === s0 && lastLog().metrics?.unheard === true, `${spoken() - s0} spoken`);
+    n0 = started();
+    await hear("and the weather was lovely the whole week.");
+    t("  then Tact waits for Hey Tact: the next stray sentence never reaches the model", started() === n0, `${started() - n0} started`);
+    s0 = spoken(); n0 = started();
+    reply("Opened the example notes.");
+    await hear("Hey Tact, open the example notes.");
+    const last = (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    t("Hey Tact works again, and the stray question isn't glued on as an answer", started() === n0 + 1 && !/You asked/.test(last) && spoken() === s0 + 1, JSON.stringify(last).slice(0, 80));
+    s0 = spoken(); n0 = started();
+    reply("It is three in the afternoon.");
+    await hear("and what time is it now?");
+    t("a follow-up without Hey Tact that gets a real answer: spoken, as before", started() === n0 + 1 && spoken() === s0 + 1 && !lastLog().metrics?.unheard);
+    n0 = started();
+    reply("Today is Saturday.");
+    await hear("and what day is it today?");
+    t("  and Tact stays listening for the next follow-up", started() === n0 + 1);
+    s0 = spoken();
+    reply("Sorry, I didn't catch that. What would you like me to do?");
+    await a.run("zzq made-up typed words"); await sleep2(200);
+    t("a typed task: the same reply is spoken (only unprompted speech is held back)", spoken() === s0 + 1 && !lastLog().metrics?.unheard, `${spoken() - s0} spoken`);
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "27") {
     // The task box: Enter runs a task, Up and Down go back through tasks typed earlier, as in a terminal.
     const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");

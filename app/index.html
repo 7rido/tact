@@ -287,6 +287,9 @@ const ui = {
   // `kept` is what goes to the log file when it must differ from what is shown (an answer made from the user's files).
   log: (t, kept = t) => { const d = document.createElement("div"); d.textContent = t; $("log").prepend(d); if (typeof logAction === "function") logAction({ ui: kept }); },
   stats: (t) => { $("stats").textContent = t; },
+  // For the log file only (start-up details: versions, paths, what Claude offers), not the window:
+  // a first start showed a person JSON and folder paths before anything else.
+  note: (t) => { if (typeof logAction === "function") logAction({ ui: t }); else console.debug(t); },
 };
 
 // ------------------------------------------------------------------ the setup page
@@ -422,14 +425,14 @@ if (home0 == null) {
 const HOME = String(home0).replace(/\/$/, "");
 const HELPER_PATH = `${HOME}/${HELPER_REL}`;
 LOG_DIR = `${HOME}/Library/Logs/Antdrive`;
-ui.log(`capabilities: sample=${!!sample} images=${!!sampleLimits?.images} tts=${!!tts} dictation=${!!dictation}`);
+ui.note(`capabilities: sample=${!!sample} images=${!!sampleLimits?.images} tts=${!!tts} dictation=${!!dictation}`);
 desktop.app.dock.setIcon(drawIcon()).catch(() => {});
 
 // ------------------------------------------------------------------ helper client (JSON lines)
 class Helper {
   constructor() { this.nextId = 1; this.pending = new Map(); this.listeners = new Map(); this.buf = ""; }
   start() {
-    ui.log(`starting helper: ${HELPER_PATH}`);
+    ui.note(`starting helper: ${HELPER_PATH}`);
     this.proc = desktop.childProcess.spawn(HELPER_PATH, []);
     const dec = new TextDecoder();
     this.proc.stdout.on("data", (c) => this.#onData(typeof c === "string" ? c : dec.decode(c, { stream: true })));
@@ -498,7 +501,7 @@ const hello = await withTimeout(helper.call("hello").catch((e) => {
   throw e;
 }), 8000, null);
 if (!hello) { ui.status("The helper did not answer. Check ~/.antdrive/bin/antdrive-helper (a link to Antdrive Helper.app)."); throw new Error("helper silent"); }
-ui.log(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);
+ui.note(`helper ${hello.impl} v${hello.version}, permissions ${JSON.stringify(hello.permissions)}`);
 // Helper 0.7+ draws the floating button itself as a native macOS panel (frosted glass, no window
 // edges). The web button stays as the fallback for older helpers.
 const NATIVE_PILL = Number(String(hello.version).split(".")[1] ?? 0) >= 7;
@@ -2132,7 +2135,7 @@ function setLab(name, on) {
   return `${titleCase(name)} ${on ? "on" : "off"}.`;
 }
 applyLive(); helper.afterRestart(applyLive);
-ui.log(`helper 0.10 abilities: ${HELPER_10 ? "available" : "not available (older helper)"}; on: ${labsOn().join(", ") || "none"}`);
+ui.note(`helper 0.10 abilities: ${HELPER_10 ? "available" : "not available (older helper)"}; on: ${labsOn().join(", ") || "none"}`);
 logAction({ ui: `labs: ${labsOn().join(", ") || "none"}${HELPER_10 ? "" : " (helper below 0.10)"}` });
 $("speed").value = FAST() ? "fastest" : "default";
 $("speed").onchange = () => setSpeed($("speed").value);
@@ -2903,6 +2906,7 @@ const agent = {
   },
 
   async run(task, spec = null) {
+    if (!this.running) { this.voiceTurn = voiceTurn; } voiceTurn = null;
     setWatch(true); // (straight away: the task's first waits listen for the screen settling)
     // A key belongs in the helper's box, not in a sentence to Tact: a sentence is logged and
     // goes to whichever model plans.
@@ -3546,9 +3550,15 @@ const agent = {
         (m.firstLineMs != null ? ` · first plan line ${(m.firstLineMs / 1000).toFixed(1)}s` : "");
       // An answer made from the user's files is spoken and shown, and not kept on disk.
       const sayKept = m.fileRead ? "(an answer from your files: not kept)" : say;
-      ui.stats(stats); ui.status(say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
+      // Speech heard without "Hey Tact" (only in the open window after a reply) that Tact couldn't
+      // make out, and did nothing about: not spoken, not a question waiting for an answer, not kept
+      // in the conversation, and Tact goes back to waiting for "Hey Tact". Otherwise a video or
+      // people nearby kept it talking: on 19 Dec a third of planned tasks ended in a question back.
+      const unheard = this.voiceTurn?.woke === false && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
+      if (unheard) m.unheard = true;
+      ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
-      if (say && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
+      if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
         convo.push({ at: Date.now(), user: task.split("\n")[0].slice(0, 240), said: String(say).slice(0, 320), did: m.steps });
         if (convo.length > CONVO_KEEP) convo.splice(0, convo.length - CONVO_KEEP);
       }
@@ -3559,8 +3569,8 @@ const agent = {
         if (m.steps > 0 && !failedTask) lastRunTask = task.split("\n")[0].slice(0, 200);
       }
       if (/^(Something went wrong|I'm stuck|Helper)/.test(say)) { errorUntil = Date.now() + 4000; errorText = say.startsWith("I'm stuck") ? "Stuck" : "Something went wrong"; }
-      if (fabOn) bubble(say, Math.min(9000, 2500 + say.length * 50));
-      lastDoneAt = Date.now(); earcon(/^Stopped/.test(say) ? "stop" : "done");
+      if (fabOn) bubble(unheard ? NOT_HEARD : say, Math.min(9000, 2500 + (unheard ? NOT_HEARD : say).length * 50));
+      lastDoneAt = Date.now(); if (!unheard) earcon(/^Stopped/.test(say) ? "stop" : "done");
       if (panelWasOpen && !$("confirm").classList.contains("show")) setTimeout(() => { if (!this.running && fabOn) setFab(false); }, 1500);
       // Leave the answer on the overlay for a moment, then back to the panel.
       if (inTask) setTimeout(() => { if (!this.running) overlay.task(false); }, Math.min(6000, 1500 + say.length * 40));
@@ -3578,10 +3588,12 @@ const agent = {
       }
       this.filesMade = null;
       this.undoApproved = false; this.lastTrace = null; this.lastTarget = null; early = null;
-      pendingQuestion = /\?\s*$/.test(say) ? { task: task.split("\n(You asked:")[0], question: say, at: Date.now() } : null;
-      if (say) speak(say);
+      pendingQuestion = !unheard && /\?\s*$/.test(say) ? { task: task.split("\n(You asked:")[0], question: say, at: Date.now() } : null;
+      if (unheard) { caption(NOT_HEARD, "me"); awakeUntil = 0; heardWoke = false; pushPill(); }
+      else if (say) speak(say);
       // The follow-up needs no "Hey Tact" for a while after a reply: 25 s (45 s picked up a video's talk).
-      if (WAKE() && !mutedHard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000);
+      if (WAKE() && !mutedHard && !unheard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000);
+      this.voiceTurn = null;
     }
   },
 
@@ -4485,6 +4497,13 @@ if (prefs.wake === undefined) prefs.wake = true;
 const WAKE = () => prefs.wake === true && CONVERSATION;
 const AWAKE_MS = 45000;
 let awakeUntil = 0, mutedHard = false;
+// Whether the words being collected now were started on purpose ("Hey Tact", the talk key, a long
+// press), or only heard in the open window after a reply. voiceTurn hands that to agent.run.
+let heardWoke = false, voiceTurn = null;
+// Tact's own words when it couldn't make out what it heard (measured on the owner's Mac, 17-19 Dec:
+// these replies, after speech heard without "Hey Tact", were mostly a video or people nearby).
+const UNHEARD_SAY = /\b(?:didn't|did not|couldn't|could not)\s+(?:quite\s+)?(?:catch|make out|hear|understand)\b|\bonly\s+(?:caught|heard|got)\b|\bstill only catching\b|\bnot sure what you(?:'d| would)?\s*(?:mean|meant|like|want)|\b(?:someone else|other people)\b[^.?!]*\b(?:talking|speaking|nearby)\b|\bbackground (?:audio|talk|speech|noise|sound)\b|\bpicking up\b[^.?!]*\b(?:video|tv|audio|sound)\b/i;
+const NOT_HEARD = 'Didn\'t catch that. Say "Hey Tact" and try again.';
 // The recogniser is told to expect "Tact" (helper 0.15.2), but still hears it as "duck", "tack" or
 // "that" at times (measured on the owner's Mac, 18 Dec: "Hey, Duck.", "Hey, that."). Sounds close to
 // it count when a request follows; a few more count only said alone, where a mistake costs little.
@@ -4561,7 +4580,7 @@ function awake() {
 }
 function wakeUp(quiet = false) {
   const was = awake();
-  mutedHard = false; awakeUntil = Date.now() + AWAKE_MS;
+  mutedHard = false; awakeUntil = Date.now() + AWAKE_MS; heardWoke = true;
   if (!was) { earcon("listen"); logAction({ ui: "voice: awake" }); pillFx("wake"); }
   if (!was && !quiet) { if (fabOn) bubble("I'm listening.", 2500); ui.status("Listening. Just talk."); }
   pushPill();
@@ -4737,14 +4756,15 @@ function scheduleHeard(ms) {
   heardTimer = setTimeout(() => {
     heardTimer = null;
     const text = heardBuf.trim(); heardBuf = ""; $("cmd").value = ""; pillLive = ""; // taken: the live line starts empty for the next thing said
+    const woke = heardWoke || !WAKE(); heardWoke = false;
     if (!text || FILLER.test(text) || text.split(/\s+/).filter((w) => !FILLER.test(w)).length === 0) return;
     if (echoesLastReply(text)) { ui.log(`ignored (my own reply): ${text}`); return; }
     ui.log(`heard: ${text}`);
     caption(text, "you");
     const sp = spec; spec = null;
     if (agent.running) { sp?.ctrl.abort(); agent.correct(text); }
-    else if (sp && sp.text === text && sp.obs) agent.run(text, sp);
-    else { sp?.ctrl.abort(); agent.run(withPendingQuestion(text)); }
+    else if (sp && sp.text === text && sp.obs) { voiceTurn = { woke }; agent.run(text, sp); }
+    else { sp?.ctrl.abort(); voiceTurn = { woke }; agent.run(withPendingQuestion(text)); }
   }, ms);
 }
 const micError = (e) => ui.status(e.code === "not_implemented" ? "Voice input needs the newer helper: type the task"
