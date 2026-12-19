@@ -123,13 +123,20 @@ impl Files {
         #[cfg(not(windows))]
         let raw = std::env::var_os("TACT_TEST_HOME").map(PathBuf::from);
         let Some(raw) = raw else { return err("there is no home folder to work in") };
-        Files::at(&raw, std::env::var_os("TACT_TEST_TRASH").map(PathBuf::from))
+        Files::build(&raw, std::env::var_os("TACT_TEST_TRASH").map(PathBuf::from), true)
     }
-    pub fn at(raw: &Path, bin: Option<PathBuf>) -> Result<Files, String> {
+    /// A home folder of the tests' own: its Documents, Videos and so on are its own sub-folders,
+    /// not the Windows user's (which live outside it, and would read as "outside the home folder").
+    #[cfg(test)]
+    pub fn at(raw: &Path, bin: Option<PathBuf>) -> Result<Files, String> { Files::build(raw, bin, false) }
+    /// `system`: the user's own folders where Windows says they are (moved, or backed up to OneDrive).
+    fn build(raw: &Path, bin: Option<PathBuf>, system: bool) -> Result<Files, String> {
         let home = fs::canonicalize(raw).map(plain_path).map_err(|e| format!("files: the home folder isn't there ({e})"))?;
-        let mut known: Vec<(String, PathBuf)> = KNOWN_NAMES.iter().map(|n| (n.to_string(), known_folder(n).unwrap_or_else(|| home.join(n)))).collect();
+        let mut known: Vec<(String, PathBuf)> = KNOWN_NAMES.iter()
+            .map(|n| (n.to_string(), if system { known_folder(n) } else { None }.unwrap_or_else(|| home.join(n)))).collect();
         #[cfg(windows)]
         for v in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if !system { break; }
             if let Some(p) = std::env::var_os(v).map(PathBuf::from) { if let Ok(p) = fs::canonicalize(p) { known.push(("OneDrive".into(), plain_path(p))); } }
         }
         known.retain(|(_, p)| !p.as_os_str().is_empty());
