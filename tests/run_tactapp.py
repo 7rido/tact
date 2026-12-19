@@ -1,12 +1,13 @@
 # Runs Tact.app on this Mac without touching the owner's Tact: a stand-in home folder for its
 # settings and logs, no window, no shortcuts, no menu bar item, no sound, a stand-in for Claude's
 # API on localhost, and tasks made only of size and file steps (nothing moves the pointer).
-import json, os, subprocess, sys, time, glob, shutil
+import json, os, re, subprocess, sys, time, glob, shutil
 APP, WORK = sys.argv[1], sys.argv[2]
 PORT = 47991
 HOME = WORK + "/home"; shutil.rmtree(WORK, ignore_errors=True); os.makedirs(HOME + "/.antdrive")
 REQ = WORK + "/requests.jsonl"
 SBX = os.path.expanduser("~/Antdrive Self-Test")
+HELPER_VERSION = re.search(r'helperVersion = "([^"]+)"', open(os.path.dirname(os.path.abspath(__file__)) + "/../antdrive-helper-swift/Sources/AntdriveHelper/Protocol.swift").read()).group(1)
 if os.path.exists(SBX): sys.exit("the test folder already exists; not touching it")
 json.dump({"model": "ext:anthropic:claude-opus-5-5", "files": True, "speak": False, "sounds": False, "quickStart": True, "extTrust": True}, open(HOME + "/.antdrive/prefs.json", "w"))
 json.dump([{"id": "anthropic", "name": "Claude", "kind": "anthropic", "base": f"http://127.0.0.1:{PORT}/v1",
@@ -38,7 +39,7 @@ def t(name, ok, extra=""):
     if not ok: bad += 1
     print("ok  " if ok else "FAIL", name, ("| " + str(extra)) if extra != "" else "")
 ui = [r["ui"] for r in R if "ui" in r]
-t("the app started its bundled helper and stayed up", app.poll() is None and any("helper swift v0.15" in u for u in ui), next((u for u in ui if "helper swift" in u), ui[:3]))
+t("the app started its bundled helper and stayed up", app.poll() is None and any("helper swift v" + HELPER_VERSION in u for u in ui), next((u for u in ui if "helper swift" in u), ui[:3]))
 helper_line = next((u for u in ui if u.startswith("starting helper")), "")
 kids = subprocess.run(["pgrep", "-fl", "Tact.app/Contents/Helpers"], capture_output=True, text=True).stdout
 t("  the helper is the one inside Tact.app", "Tact.app/Contents/Helpers/Tact Helper.app" in kids, kids.strip().split("\n")[0][:110])
@@ -55,7 +56,8 @@ t("task 5, the Trash: it asks, the test answers Cancel, the file stays", os.path
 t("every call to the stand-in API was well formed", reqs and all(not q.get("problems") for q in reqs), f"{len(reqs)} calls; problems: {[q['problems'] for q in reqs if q.get('problems')]}")
 models = [(q.get("model"), q.get("effort")) for q in reqs if q.get("path") == "/v1/messages"]
 t("plans by the picked model, short yes/no checks by the fast one at low effort", ("claude-opus-5-5", None) in models, sorted(set(map(str, models))))
-t("nothing reached the owner's own settings", not any("test-key" in open(p).read() for p in glob.glob(os.path.expanduser("~/.antdrive/prefs.json"))) and json.load(open(os.path.expanduser("~/.antdrive/prefs.json"))).get("model") != "ext:anthropic:claude-opus-5-5")
+OWNER = os.path.expanduser("~/.antdrive/prefs.json")  # a fresh machine has none, which is fine
+t("nothing reached the owner's own settings", not os.path.exists(OWNER) or ("test-key" not in open(OWNER).read() and json.load(open(OWNER)).get("model") != "ext:anthropic:claude-opus-5-5"))
 err = [u for u in ui if u.startswith("error") or "Error" in u]
 t("no page errors", not err, err[:3])
 app.terminate()
@@ -65,9 +67,10 @@ time.sleep(0.8)
 left = subprocess.run(["pgrep", "-fl", "Tact.app/Contents/Helpers"], capture_output=True, text=True).stdout.strip()
 t("quitting the app ends its helper", not left, left[:100])
 mock.terminate()
-# the test's own folder goes to the Trash, through a helper of the test's own
+# the test's own folder goes to the Trash, through the helper inside the Tact.app under test
 sys.path.insert(0, os.path.expanduser("~/AntdriveTests/tools"))
 from hdrive import H
-h = H(); r = h.act({"action": "files", "op": "trash", "path": "~/Antdrive Self-Test"}, settle_ms=0)["results"][0]; h.close()
+h = H((glob.glob(APP + "/Contents/Helpers/Tact Helper.app/Contents/MacOS/*") or [None])[0]); r = h.act({"action": "files", "op": "trash", "path": "~/Antdrive Self-Test"}, settle_ms=0)["results"][0]; h.close()
 t("the test folder went to the Trash", r.get("ok") and not os.path.exists(SBX))
 print("ALL OK" if not bad else f"{bad} FAILED"); print("stderr:", (app.stderr.read() or "")[-400:])
+sys.exit(1 if bad else 0)  # a failed check fails the CI step
