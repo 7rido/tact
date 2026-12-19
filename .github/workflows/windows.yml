@@ -10,6 +10,7 @@ on:
   push:
     branches: [main]
     paths: ["windows/**", "app/index.html", ".github/workflows/windows.yml"]
+    tags: ["v*"]   # a version tag also publishes Tact-Windows.zip as a GitHub release (job "release")
   workflow_dispatch:
 
 permissions:
@@ -51,6 +52,9 @@ jobs:
           Copy-Item target/debug/antdrive-helper.exe lookonly/helper/
           Copy-Item tests/look-only-check.ps1 lookonly/
           powershell -ExecutionPolicy Bypass -File lookonly/look-only-check.ps1
+      - name: Tact.exe end to end (WebView2, the page, the real helper, a stand-in for Claude's API)
+        shell: bash
+        run: python tests/run_shell_mac.py "$RUNNER_TEMP/tact-shell"
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,4 +62,75 @@ jobs:
           name: windows-look-only
           path: |
             windows/lookonly/look-only-result.txt
+            ${{ runner.temp }}/tact-shell/shell.log
+            ${{ runner.temp }}/tact-shell/pill.jsonl
+            ${{ runner.temp }}/tact-shell/home/Library/Logs/Antdrive/
           if-no-files-found: ignore
+
+  # Tact-Windows.zip, put together as windows/build.sh does on a Mac, but built here with Windows'
+  # own toolchain. Kept as a run artifact on every run; nothing is published unless a v* tag is pushed.
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      # What this job builds can be published, so: actions pinned to a commit, and no cache (a clean build).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable   # (pinned by commit, the action can't take the toolchain from its ref)
+      - name: Build (release)
+        run: cargo build --release --workspace
+      - name: Put Tact-Windows together
+        shell: pwsh
+        run: |
+          $out = "dist/Tact-Windows"
+          New-Item -ItemType Directory -Force -Path "$out/helper" | Out-Null
+          Copy-Item target/release/Tact.exe "$out/"
+          Copy-Item target/release/antdrive-helper.exe "$out/helper/"
+          # WebView2Loader.dll: only when the build made one to ship (the MSVC build links it in)
+          Get-ChildItem -Recurse target/release/build -Filter WebView2Loader.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName "$out/" }
+          Copy-Item -Recurse ../app "$out/page"
+          python page/windows-page.py "$out/page/index.html"   # the copy only: it learns it's on Windows
+          Copy-Item windows-readme.txt "$out/README.txt"
+          Copy-Item install-helper.ps1, tests/protocol_smoke.py, tests/look-only-check.ps1 "$out/"
+          "page from commit $env:GITHUB_SHA" | Out-File -Encoding utf8 "$out/page/VERSION.txt"
+          Compress-Archive -Path $out -DestinationPath dist/Tact-Windows.zip -Force
+          Get-ChildItem -Recurse $out | Select-Object FullName, Length | Format-Table -AutoSize
+      - name: Start-up check of the packaged helper (looks only)
+        shell: bash
+        run: python tests/protocol_smoke.py dist/Tact-Windows/helper/antdrive-helper.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Tact-Windows
+          path: windows/dist/Tact-Windows.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # only this job, only on a version tag
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: Tact-Windows
+      - name: Put the zip on a release (a DRAFT, if the tag has none yet)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"; repo="$GITHUB_REPOSITORY"
+          zip="Tact-${tag#v}-windows.zip"; mv Tact-Windows.zip "$zip"
+          sum=$(sha256sum "$zip" | cut -d' ' -f1)
+          # Drafts included: a draft isn't found by its tag until it is published, so look it up in the list.
+          id=$(gh api "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id" | head -1)
+          if [ -z "$id" ]; then
+            # Nothing is published from here: the owner checks the draft, adds the Mac .dmg, and presses Publish.
+            gh release create "$tag" "$zip" --repo "$repo" --draft --latest=false --title "Tact $tag" \
+              --notes "Tact for Windows: $zip (SHA-256 $sum). Built and checked on GitHub's Windows runner; not code-signed, so SmartScreen warns the first time. The Mac .dmg is added by hand before this draft is published."
+            echo "Made a draft release for $tag with $zip"
+          elif gh api "repos/$repo/releases/$id/assets" --jq '.[].name' | grep -qi windows; then
+            echo "::notice::The $tag release already has a Windows file; left as it is."
+          else
+            gh release upload "$tag" "$zip" --repo "$repo"
+            echo "::notice::Added $zip (SHA-256 $sum) to the $tag release; add the checksum to its notes if wanted."
+          fi
