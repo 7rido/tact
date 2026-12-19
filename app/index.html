@@ -285,7 +285,7 @@ const ui = {
 // what Tact is, what it needs, where to get it, how to set it up, what to say, and a prompt to hand
 // their own Claude. Built with textContent only. The download itself can't live in an artifact
 // (artifacts carry pictures, PDFs and text, not apps), so the button goes to TACT_DOWNLOAD.
-const TACT_DOWNLOAD = ""; // the disk image's address, set by the owner (empty: the button says to ask for it)
+const TACT_DOWNLOAD = "https://github.com/7rido/tact/releases/latest"; // the disk image's address, set by the owner (empty: the button says to ask for it)
 const SETUP_PROMPT = `I want to set up Tact, a voice assistant that works my Mac for me (it clicks, types and opens apps after I say "Hey Tact"). I have downloaded Tact.dmg. Walk me through it one step at a time and wait for me after each step:
 1. Opening the disk image and dragging Tact to my Applications folder.
 2. Opening Tact the first time: macOS says it can't check the developer, so I need System Settings > Privacy & Security > Open Anyway.
