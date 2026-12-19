@@ -1,0 +1,22 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Antdrive wizard test</title>
+<style>body{font:15px -apple-system,sans-serif;margin:24px;max-width:620px}button{font-size:15px;padding:6px 16px;margin-top:14px}
+input,select{font-size:15px;padding:4px;margin:6px 0}#dlg{border:2px solid #555;border-radius:10px;padding:16px;background:#f4f4f8;margin-top:12px}
+.step{color:#666;font-size:13px}</style></head>
+<body><h2>Antdrive wizard test</h2><p class="step" id="where">Step 1 of 4</p><div id="stage"></div><p id="result"></p>
+<script>
+// Four screens, each built only when the one before it is finished, so nothing of a later screen
+// exists while an earlier one shows. Nothing is sent anywhere.
+const st=document.getElementById('stage'),where=document.getElementById('where'),res=document.getElementById('result');const data={};
+const el=(h)=>{st.innerHTML=h};
+function s1(){where.textContent='Step 1 of 4';el('<label for="nm">Your name</label><br><input id="nm" aria-label="Your name"><br><button id="b1">Next</button>');
+  document.getElementById('b1').onclick=()=>{data.name=document.getElementById('nm').value;setTimeout(s2,350)};}
+function s2(){where.textContent='Step 2 of 4';el('<label for="pl">Plan</label><br><select id="pl" aria-label="Plan"><option>Basic</option><option>Pro</option><option>Team</option></select><br><button id="b2">Continue</button>');
+  document.getElementById('b2').onclick=()=>{data.plan=document.getElementById('pl').value;setTimeout(s3,350)};}
+function s3(){where.textContent='Step 3 of 4';el('<div id="dlg" role="dialog" aria-label="Before you go on"><b>Before you go on</b><br><label><input type="checkbox" id="ok" aria-label="I have read the notes"> I have read the notes</label><br><button id="b3">Review</button></div>');
+  document.getElementById('b3').onclick=()=>{data.read=document.getElementById('ok').checked;setTimeout(s4,350)};}
+function s4(){where.textContent='Step 4 of 4';el('<p>Name: '+(data.name||'(empty)')+'<br>Plan: '+data.plan+'<br>Notes read: '+(data.read?'yes':'no')+'</p><button id="b4">Finish</button>');
+  document.getElementById('b4').onclick=()=>{el('<p id="busy">Working on it…</p>');where.textContent='Finishing';
+    setTimeout(()=>{el('');where.textContent='Done';res.textContent='Wizard complete: '+(data.name||'(empty)')+', '+data.plan+', notes '+(data.read?'read':'not read');
+      document.title='Antdrive wizard test · complete · '+(data.name||'')+' · '+data.plan+' · '+(data.read?'read':'unread')},2500)};}
+s1();
+</script></body></html>

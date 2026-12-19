@@ -1,0 +1,19 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Antdrive motion test</title>
+<style>body{margin:16px;background:#fff}canvas{border:1px solid #999}</style></head>
+<body><canvas id="c" width="700" height="520" aria-hidden="true"></canvas>
+<script>
+// A red hand turns on a dial at a steady pace, clockwise or counterclockwise (picked at random when
+// the page loads). One still picture can't tell which; a few moments in a row can. A turning hand
+// has no edge to run off, so nothing ever jumps (the first version, a ball that left one side and
+// came back on the other, fooled the test on 18 Dec). The page's title gives the answer away only
+// 25 s after loading, for the test to read afterwards.
+const c=document.getElementById('c'),g=c.getContext('2d');const dir=Math.random()<0.5?-1:1;let a=Math.random()*6.28;let last=performance.now();
+function frame(t){const dt=(t-last)/1000;last=t;a+=dir*0.42*dt; // about 24 degrees a second
+  g.fillStyle='#fff';g.fillRect(0,0,700,520);g.strokeStyle='#888';g.lineWidth=4;g.beginPath();g.arc(350,260,220,0,Math.PI*2);g.stroke();
+  for(let i=0;i<12;i++){const b=i*Math.PI/6;g.beginPath();g.moveTo(350+200*Math.cos(b),260+200*Math.sin(b));g.lineTo(350+220*Math.cos(b),260+220*Math.sin(b));g.stroke();}
+  g.strokeStyle='#d92d20';g.lineWidth=18;g.lineCap='round';g.beginPath();g.moveTo(350,260);g.lineTo(350+185*Math.cos(a),260+185*Math.sin(a));g.stroke();
+  g.fillStyle='#d92d20';g.beginPath();g.arc(350+185*Math.cos(a),260+185*Math.sin(a),26,0,Math.PI*2);g.fill();
+  g.fillStyle='#333';g.beginPath();g.arc(350,260,12,0,Math.PI*2);g.fill();requestAnimationFrame(frame);}
+requestAnimationFrame(frame);
+setTimeout(()=>{document.title='Antdrive motion test · the hand turned '+(dir>0?'clockwise':'counterclockwise')},25000);
+</script></body></html>

@@ -1,0 +1,28 @@
+[package]
+name = "antdrive-helper"
+version = "0.1.0"
+edition = "2024"
+description = "Eyes and hands for the Antdrive voice computer-use app: JSON lines over stdin/stdout"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# macOS-only system bindings. All objc2-* crates are generated from Apple's SDK
+# headers, so names track the C API (CGEventCreateMouseEvent -> CGEvent::new_mouse_event).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-application-services = "0.3.2"
+# Milestone 2 (fast capture): uncomment one of these.
+# screencapturekit = "12"            # safe wrapper; builds a Swift bridge, needs Xcode CLT
+# objc2-screen-capture-kit = "0.3.2" # raw bindings; SCScreenshotManager with block callbacks
+# Milestone 3 (frontmost app, open_app):
+# objc2-app-kit = { version = "0.3.2", features = ["NSWorkspace", "NSRunningApplication"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

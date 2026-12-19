@@ -1,0 +1,18 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Antdrive counter test</title>
+<style>body{font:14px -apple-system,sans-serif;margin:16px}canvas{border:1px solid #999}</style></head>
+<body><canvas id="c" width="640" height="300" aria-hidden="true"></canvas>
+<script>
+// Everything here is drawn as pixels: the buttons and the counter have no text a screen reader (or
+// Antdrive's text-first look) can see. The page title tells the result only 5 s after the last click,
+// so a test can read it afterwards but a plan can't lean on it.
+const c=document.getElementById('c'),g=c.getContext('2d');let count=5,last='none',timer=null;
+const btns=[{n:'Start',x:40,y:170,w:150,h:70,col:'#2f6fe0'},{n:'Pause',x:245,y:170,w:150,h:70,col:'#8a8a8a'},{n:'Reset',x:450,y:170,w:150,h:70,col:'#c2452d'}];
+function draw(){g.fillStyle='#fff';g.fillRect(0,0,640,300);g.fillStyle='#111';g.font='bold 30px -apple-system';g.fillText('Counter panel',40,55);
+  g.font='26px -apple-system';g.fillText('Count: '+count,40,110);g.fillText('Last pressed: '+last,300,110);
+  for(const b of btns){g.fillStyle=b.col;g.beginPath();g.roundRect(b.x,b.y,b.w,b.h,12);g.fill();g.fillStyle='#fff';g.font='bold 28px -apple-system';g.fillText(b.n,b.x+34,b.y+45);}}
+c.addEventListener('click',(e)=>{const r=c.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+  const b=btns.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);if(!b)return;last=b.n;
+  if(b.n==='Start')count++;if(b.n==='Reset')count=0;draw();
+  clearTimeout(timer);document.title='Antdrive counter test';timer=setTimeout(()=>{document.title='Antdrive counter test · count '+count+' · last '+last},5000);});
+draw();
+</script></body></html>

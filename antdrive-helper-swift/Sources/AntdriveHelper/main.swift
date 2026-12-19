@@ -1,0 +1,365 @@
+// antdrive-helper (Swift): the "eyes and hands" process for Antdrive.
+//
+// The Antdrive app (an installed Claude artifact) starts this binary with
+// desktop.childProcess.spawn() and talks to it in JSON lines (see Protocol.swift).
+//
+// Threads and queues:
+//   main         RunLoop (keeps AppKit/ScreenCaptureKit happy)
+//   stdin        reads lines, hands them to the command queue
+//   cmd queue    serial: hello, observe, guard, abort...
+//   act queue    one action batch at a time; checks the abort flag between steps
+//   capture      ScreenCaptureKit delivers frames on its own queue (Capture.swift)
+//   guard        CFRunLoop with a listen-only CGEventTap (Guard.swift)
+
+import AppKit
+import Foundation
+import Speech
+
+Setup.runIfOpenedByHand() // a double-click in Finder: set this Mac up, say so, quit (Setup.swift)
+Disclaim.reexecIfNeeded()
+Instance.claim() // one Tact at a time (Setup.swift)
+
+let state = HelperState()
+let cmdQueue = DispatchQueue(label: "antdrive.cmd")
+let actQueue = DispatchQueue(label: "antdrive.act")
+
+TakeoverGuard.start(state)
+Hands.watchRealActivation()
+Out.event("ready", ["protocol": protocolVersion, "pid": Int(getpid())])
+
+Thread.detachNewThread {
+    while let line = readLine(strippingNewline: true) {
+        if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+        cmdQueue.sync { handle(line) }
+        if state.shuttingDown { break }
+    }
+    // stdin closed: the app went away.
+    Hands.releaseBelief()
+    exit(0)
+}
+// AppKit for the highlight windows; accessory = no Dock icon, never steals focus.
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+Highlight.setUp()
+app.run()
+
+func handle(_ line: String) {
+    guard let data = line.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        Out.error(id: 0, code: "bad_request", message: "not a JSON object")
+        return
+    }
+    let id = (obj["id"] as? NSNumber)?.intValue ?? 0
+    guard let cmd = obj["cmd"] as? String else {
+        Out.error(id: id, code: "bad_request", message: "missing cmd")
+        return
+    }
+    let args = obj["args"] as? [String: Any] ?? [:]
+    switch cmd {
+    case "hello":
+        if Instance.alreadyRunning { Out.error(id: id, code: "already_running", message: "Tact is already open on this Mac"); return }
+        Out.ok(id: id, [
+            "protocol": protocolVersion,
+            "version": helperVersion,
+            "impl": "swift",
+            "permissions": Permissions.status(),
+            "screen": Screen.main(),
+        ])
+    case "request_permission":
+        let name = args["name"] as? String ?? ""
+        Out.ok(id: id, ["granted": Permissions.request(name)])
+    case "observe":
+        do { Out.ok(id: id, try Observer.observe(ObserveArgs(args), state: state)) }
+        catch { Out.error(id: id, code: "observe_failed", message: "\(error)") }
+    case "act":
+        guard let raw = args["actions"] as? [[String: Any]] else {
+            Out.error(id: id, code: "bad_request", message: "act needs actions[]")
+            return
+        }
+        if !state.tryStartAct() {
+            Out.error(id: id, code: "busy", message: "an action batch is already running")
+            return
+        }
+        state.abort = false
+        let settle = (args["settle_ms"] as? NSNumber)?.intValue ?? 120
+        let target = (args["target_pid"] as? NSNumber).map { pid_t($0.intValue) }.flatMap { $0 > 0 ? $0 : nil }
+        actQueue.async {
+            // Out of sight (target_pid): input goes to that app only; it replaces background mode.
+            Hands.targetPid = target
+            Hands.targetWindow = target.map { t in
+                if let w = state.targetWindow, w.pid == t { return w.id }
+                return WindowShot.windowID(pid: t, frame: nil) ?? 0
+            } ?? 0
+            Hands.background = target == nil && (args["background"] as? Bool ?? false)
+            Hands.fast = args["fast"] as? Bool ?? false
+            if let t = target, Hands.targetWindow != 0, Sky.canStamp {
+                // The covered app is told it is active (it is not brought forward): shortcuts and web
+                // content only answer an app that believes so. Undone by release_target when the task ends.
+                Hands.beliefFailed = false
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == t {
+                    Hands.believing = nil // really in front: nothing to pretend
+                } else if Hands.believing?.pid != t || Hands.believing?.window != Hands.targetWindow {
+                    Hands.releaseBelief()
+                    if Sky.believeActive(true, pid: t, window: Hands.targetWindow) {
+                        Hands.believing = (t, Hands.targetWindow); usleep(40_000)
+                        Hands.prime()
+                    } else { Hands.beliefFailed = true }
+                }
+            }
+            let result = Hands.runBatch(raw, settleMs: settle,
+                                        cursorSpeed: Hands.background || Hands.fast || target != nil ? 0 : (args["cursor_speed"] as? NSNumber)?.intValue, state: state)
+            Hands.fast = false
+            Hands.targetPid = nil
+            state.finishAct()
+            Out.ok(id: id, result)
+        }
+    case "pill":
+        // The native floating button (Pill.swift).
+        Pill.shared.update(args)
+        Out.ok(id: id, ["state": args["state"] as? String ?? NSNull()])
+    case "pill_level":
+        Pill.shared.setLevel((args["level"] as? NSNumber)?.doubleValue ?? 0)
+        Out.ok(id: id, [:])
+    case "highlight":
+        // {frame:[x,y,w,h] global points (top-left origin), ms?, style?: "ring"|"dot"} -> ok at once.
+        guard let f = args["frame"] as? [NSNumber], f.count == 4 else {
+            Out.error(id: id, code: "bad_request", message: "highlight needs frame [x,y,w,h]")
+            return
+        }
+        let rect = CGRect(x: f[0].doubleValue, y: f[1].doubleValue, width: f[2].doubleValue, height: f[3].doubleValue)
+        let ms = min(max((args["ms"] as? NSNumber)?.intValue ?? 700, 100), 10_000)
+        Highlight.show(rect, ms: ms, style: args["style"] as? String ?? "ring")
+        Out.ok(id: id, ["shown": true, "ms": ms])
+    case "draw":
+        // Guide mode's marks: {items:[{shape, frame|at|to, from?, text?, step?}], ms? (0 = until cleared), clear?}.
+        let items = args["items"] as? [[String: Any]] ?? []
+        let ms = min(max((args["ms"] as? NSNumber)?.intValue ?? 6000, 0), 120_000)
+        Highlight.draw(items, ms: ms, clear: (args["clear"] as? Bool) ?? true)
+        Out.ok(id: id, ["drawn": items.count, "ms": ms])
+    case "draw_clear":
+        Highlight.clearMarks()
+        Out.ok(id: id, [:])
+    case "zoom":
+        // {rect: [x, y, w, h] global points} or {region: [x, y, w, h] image pixels of the last look}
+        var r: CGRect?
+        if let v = args["rect"] as? [NSNumber], v.count == 4 { r = CGRect(x: v[0].doubleValue, y: v[1].doubleValue, width: v[2].doubleValue, height: v[3].doubleValue) }
+        else if let v = args["region"] as? [NSNumber], v.count == 4 {
+            let k = state.toScreen, o = state.origin
+            r = CGRect(x: o.x + v[0].doubleValue * k, y: o.y + v[1].doubleValue * k, width: v[2].doubleValue * k, height: v[3].doubleValue * k)
+        }
+        guard let r else { Out.error(id: id, code: "bad_request", message: "zoom needs rect or region"); return }
+        let side = (args["max_side"] as? NSNumber)?.intValue ?? 1200
+        do {
+            if let t = (args["target_pid"] as? NSNumber)?.int32Value, t > 0 {
+                // Out of sight: the close-up comes from the app's own window (it may be covered).
+                guard let w = state.targetWindow, w.pid == t else { throw HelperError("no window for that app yet; observe it first") }
+                Out.ok(id: id, try WindowShot.zoom(window: w.id, rect: r, maxSide: side))
+            } else { Out.ok(id: id, try Capture.shared.zoom(rect: r, maxSide: side)) }
+        } catch { Out.error(id: id, code: "zoom_failed", message: "\(error)") }
+    case "region_sig":
+        // {rect: [x, y, w, h] global points} -> {sig: [144 grey levels]} from the newest frame.
+        guard let v = args["rect"] as? [NSNumber], v.count == 4 else { Out.error(id: id, code: "bad_request", message: "region_sig needs rect"); return }
+        let rect = CGRect(x: v[0].doubleValue, y: v[1].doubleValue, width: v[2].doubleValue, height: v[3].doubleValue)
+        if let t = (args["target_pid"] as? NSNumber)?.int32Value, t > 0 {
+            // Out of sight: what changed is judged on the app's own window, not on what covers it.
+            let sig = state.targetWindow.flatMap { $0.pid == t ? (try? WindowShot.window($0.id, maxSide: 1000)) : nil }.flatMap { WindowShot.signature($0, rect: rect) }
+            Out.ok(id: id, ["sig": sig ?? NSNull(), "seq": 0])
+            return
+        }
+        let sig = Capture.shared.regionSignature(rect)
+        Out.ok(id: id, ["sig": sig ?? NSNull(), "seq": Capture.shared.frameSeq])
+    case "mcp_server":
+        // Local MCP server for other agents (Mcp.swift): {on}.
+        if (args["on"] as? Bool) == true {
+            do { Out.ok(id: id, try McpServer.shared.start()) } catch { Out.error(id: id, code: "mcp_failed", message: "\(error)") }
+        } else { McpServer.shared.stop(); Out.ok(id: id, ["on": false]) }
+    case "mcp_result":
+        McpServer.shared.resolve(args["rid"] as? String ?? "", args)
+        Out.ok(id: id, [:])
+    case "privacy":
+        // Private mode (Privacy.swift): {apps: [bundle id]}; [] turns it off.
+        Privacy.set(args["apps"] as? [String] ?? [])
+        do { try Capture.shared.restart() } catch { log("privacy: capture restart failed: \(error)") }
+        Out.ok(id: id, ["apps": Array(Privacy.apps).sorted(), "on": Privacy.isOn])
+    case "announce":
+        // {text, priority?: "high"|"medium"|"low"} -> {voiceover}: VoiceOver (and other screen readers)
+        // speak it. Posted on the main thread from the helper's app object.
+        let text = args["text"] as? String ?? ""
+        let prio: NSAccessibilityPriorityLevel = (args["priority"] as? String) == "low" ? .low
+            : (args["priority"] as? String) == "medium" ? .medium : .high
+        let vo = NSWorkspace.shared.isVoiceOverEnabled
+        if !text.isEmpty {
+            DispatchQueue.main.async {
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: text, .priority: prio.rawValue])
+            }
+        }
+        Out.ok(id: id, ["voiceover": vo])
+    case "key_prompt", "key_status", "key_delete", "key_selftest":
+        // Your own API keys (Llm.swift). No command ever returns a key.
+        func hostOf(_ a: [String: Any]) -> String? { (a["base_url"] as? String).flatMap { try? Llm.endpoint($0).1 } }
+        switch cmd {
+        case "key_status":
+            var out: [String: Any] = [:]
+            for it in args["items"] as? [[String: Any]] ?? [] {
+                guard let p = it["provider"] as? String, let h = hostOf(it) else { continue }
+                out[p] = Keys.has(p, h)
+            }
+            Out.ok(id: id, ["has": out])
+        case "key_selftest":
+            // Can this helper write to and read from the Keychain? A throwaway entry, never a real key.
+            // {mode: "write"} leaves it there and {mode: "read"} reads it back without letting macOS
+            // ask anything, to find out whether a later build of the helper can still read it.
+            let mode = args["mode"] as? String ?? "all"
+            if mode == "write" { Out.ok(id: id, ["write": Keys.set("selftest", "antdrive.invalid", "selftest-value")]); return }
+            if mode == "read" {
+                let r = Keys.read("selftest", "antdrive.invalid", quiet: true)
+                Out.ok(id: id, ["read": r.key == "selftest-value", "status": Int(r.status)]); return
+            }
+            if mode == "delete" { Out.ok(id: id, ["delete": Keys.delete("selftest", "antdrive.invalid")]); return }
+            let v = "selftest-\(Int(Date().timeIntervalSince1970))"
+            let wrote = Keys.set("selftest", "antdrive.invalid", v)
+            let read = Keys.get("selftest", "antdrive.invalid") == v
+            Out.ok(id: id, ["write": wrote, "read": read, "delete": Keys.delete("selftest", "antdrive.invalid"), "gone": !Keys.has("selftest", "antdrive.invalid")])
+        default:
+            guard let p = args["provider"] as? String, !p.isEmpty, p.count <= 40, let h = hostOf(args) else {
+                Out.error(id: id, code: "bad_request", message: "\(cmd) needs provider and a valid base_url"); return
+            }
+            if cmd == "key_delete" { Out.ok(id: id, ["deleted": Keys.delete(p, h)]); return }
+            // The box is modal on the main thread; this command queue waits for it.
+            let r = Keys.prompt(provider: p, name: args["name"] as? String ?? p, host: h)
+            Out.ok(id: id, ["result": r, "saved": r == "saved", "host": h])
+        }
+    case "key_check":
+        // {provider, base_url} -> {ok, why?, models?}: asks the provider whether it takes the saved key.
+        let p = args["provider"] as? String ?? "", b = args["base_url"] as? String ?? ""
+        Task { Out.ok(id: id, await Llm.check(provider: p, base: b, kind: args["kind"] as? String ?? "")) }
+    case "llm":
+        Llm.start(id: id, args)
+    case "llm_cancel":
+        Llm.cancel(args["rid"] as? String ?? "")
+        Out.ok(id: id, [:])
+    case "session_state":
+        // Is anybody able to see and use this Mac right now? Scheduled tasks don't start otherwise.
+        let d = CGSessionCopyCurrentDictionary() as? [String: Any]
+        Out.ok(id: id, ["locked": (d?["CGSSessionScreenIsLocked"] as? Bool) ?? false,
+                        "on_console": (d?[kCGSessionOnConsoleKey as String] as? Bool) ?? true,
+                        "display_asleep": CGDisplayIsAsleep(CGMainDisplayID()) != 0])
+    case "a11y_state":
+        // What the Mac's own accessibility settings say, so the app can follow them.
+        let ws = NSWorkspace.shared
+        Out.ok(id: id, ["voiceover": ws.isVoiceOverEnabled, "reduce_motion": ws.accessibilityDisplayShouldReduceMotion,
+                        "increase_contrast": ws.accessibilityDisplayShouldIncreaseContrast,
+                        "reduce_transparency": ws.accessibilityDisplayShouldReduceTransparency,
+                        "switch_control": ws.isSwitchControlEnabled])
+    case "stt_locales":
+        // Languages on-device voice input can use (SpeechTranscriber), BCP-47 ids.
+        guard #available(macOS 26, *) else { Out.ok(id: id, ["locales": []]); return }
+        Task {
+            let all = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }.sorted()
+            let installed = await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) }
+            Out.ok(id: id, ["locales": all, "installed": installed])
+        }
+    case "settings":
+        if let v = args["overlay_color"] as? String, let c = DrawStyle.parse(hex: v) { DrawStyle.color = c }
+        if let v = (args["overlay_text_size"] as? NSNumber)?.doubleValue { DrawStyle.textSize = CGFloat(min(max(v, 11), 40)) }
+        if let v = args["high_contrast"] as? Bool { DrawStyle.highContrast = v }
+        if let v = args["reduce_motion"] as? Bool { DrawStyle.overrideReduceMotion = v }
+        var pillChanged = false
+        // Sizes: factors of the normal size (1 = normal). "pill_large" is the older on/off form.
+        let factor = { (k: String, r: ClosedRange<CGFloat>) -> CGFloat? in (args[k] as? NSNumber).map { min(max(CGFloat($0.doubleValue), r.lowerBound), r.upperBound) } }
+        if let v = args["pill_large"] as? Bool, args["pill_scale"] == nil, args["text_scale"] == nil { Pill.scale = v ? 1.35 : 1; Pill.textScale = v ? 1.25 : 1; pillChanged = true }
+        if let v = factor("pill_scale", Pill.scaleRange) { Pill.scale = v; pillChanged = true }
+        if let v = factor("text_scale", Pill.scaleRange) { Pill.textScale = v; pillChanged = true }
+        if let v = factor("orb_scale", Pill.orbRange) { Pill.orbScale = v; pillChanged = true }
+        if let v = args["high_contrast"] as? Bool { Pill.highContrast = v; pillChanged = true }
+        if let v = (args["pill_dwell_ms"] as? NSNumber)?.intValue { Pill.dwellMs = v <= 0 ? 0 : min(max(v, 500), 5000) }
+        if pillChanged { Pill.shared.refresh() }
+        // cursor_speed: ms per 1000 pt the cursor takes to glide to a target (0 = jump).
+        if let v = (args["cursor_speed"] as? NSNumber)?.intValue { Hands.cursorSpeed = v }
+        // click_effects: a short orange ripple wherever the helper clicks.
+        if let v = args["click_effects"] as? Bool { Highlight.clickEffects = v }
+        var out: [String: Any] = ["cursor_speed": Hands.cursorSpeed, "click_effects": Highlight.clickEffects,
+                                  "reduce_motion": DrawStyle.reduceMotion, "high_contrast": DrawStyle.highContrast, "pill": Pill.metrics]
+        if (args["frames"] as? Bool) == true { out["frames"] = Pill.shared.frames() }
+        if let p = args["pill_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["pill_snapshot"] = Pill.shared.snapshot(to: p) }
+        Out.ok(id: id, out)
+    case "record":
+        // Show me once (Recorder.swift): {on}. Steps arrive as "demo_step" events.
+        guard CGPreflightListenEventAccess() else {
+            Out.error(id: id, code: "no_input_monitoring", message: "watching what you do needs Input Monitoring for Tact Helper"); return
+        }
+        if (args["on"] as? Bool) == true { Recorder.start() } else { Recorder.stop() }
+        Out.ok(id: id, ["recording": Recorder.on])
+    case "release_target":
+        // Out-of-sight work is over: the covered app is told it is inactive again (which it always was).
+        actQueue.async { Hands.releaseBelief(); Out.ok(id: id, [:]) }
+    case "guard":
+        state.guardArmed = (args["armed"] as? Bool) ?? false
+        Out.ok(id: id, ["armed": state.guardArmed])
+    case "abort":
+        state.abort = true
+        Out.ok(id: id, [:])
+    case "watch":
+        // Live change detection (Capture.swift): emits screen_changed / screen_settled.
+        let on = (args["on"] as? Bool) ?? true
+        do {
+            if on { try Capture.shared.start(maxSide: (args["max_side"] as? NSNumber)?.intValue ?? 1280) }
+            Capture.shared.emitEvents = on
+            if let f = args["film"] as? Bool { Capture.shared.filmOn = f && on } // live view's filmstrip
+            else if !on { Capture.shared.filmOn = false }
+            Out.ok(id: id, ["watching": on])
+        } catch { Out.error(id: id, code: "capture_failed", message: "\(error)") }
+    case "stt_start":
+        guard #available(macOS 26, *) else {
+            Out.error(id: id, code: "speech_unavailable", message: "voice input needs macOS 26 (SpeechAnalyzer)")
+            return
+        }
+        let locale = args["locale"] as? String
+        let continuous = (args["continuous"] as? Bool) ?? false
+        let aec = (args["aec"] as? Bool) ?? true
+        let endpointMs = (args["endpoint_ms"] as? NSNumber)?.intValue
+        Task {
+            do { Out.ok(id: id, try await Listener.shared.start(localeID: locale, continuous: continuous, aec: aec, endpointMs: endpointMs, vocabulary: Array((args["vocabulary"] as? [String] ?? []).prefix(40)))) }
+            catch let e as SttError { Out.error(id: id, code: e.code, message: e.description) }
+            catch { Out.error(id: id, code: "speech_unavailable", message: "\(error)") }
+        }
+    case "stt_config":
+        guard #available(macOS 26, *) else { Out.ok(id: id, [:]); return }
+        Out.ok(id: id, Listener.shared.configure(endpointMs: (args["endpoint_ms"] as? NSNumber)?.intValue))
+    case "stt_mute":
+        guard #available(macOS 26, *) else { Out.ok(id: id, ["muted": false]); return }
+        let on = (args["on"] as? Bool) ?? true
+        Listener.shared.setMuted(on)
+        Out.ok(id: id, ["muted": on])
+    case "stt_stop":
+        guard #available(macOS 26, *) else { Out.ok(id: id, ["text": ""]); return }
+        Task { Out.ok(id: id, await Listener.shared.stop()) }
+    case "speak":
+        // {text, voice?: name or id, rate?: 0.5 normal, volume?} -> ok at once; speak_start / speak_done follow.
+        guard let text = args["text"] as? String, !text.isEmpty else {
+            Out.error(id: id, code: "bad_request", message: "speak needs text")
+            return
+        }
+        Out.ok(id: id, Voice.shared.speak(text, voice: args["voice"] as? String,
+                                          rate: (args["rate"] as? NSNumber)?.floatValue,
+                                          volume: (args["volume"] as? NSNumber)?.floatValue))
+    case "speak_stop":
+        Out.ok(id: id, ["was_speaking": Voice.shared.stop(atWord: (args["at"] as? String) == "word")])
+    case "voices":
+        // Installed voices for a language, best first; {warm: name} also preloads that voice.
+        let list = Voice.voices(language: args["language"] as? String ?? "en").map(Voice.describe)
+        if let w = args["warm"] as? String { Voice.shared.warmUp(voice: w.isEmpty ? nil : w) }
+        Out.ok(id: id, ["voices": list])
+    case "shutdown":
+        state.abort = true
+        for _ in 0..<50 where state.actRunning { usleep(10_000) }
+        Hands.releaseBelief()
+        Capture.shared.stop()
+        Out.ok(id: id, [:])
+        state.shuttingDown = true
+        exit(0)
+    default:
+        Out.error(id: id, code: "bad_request", message: "unknown cmd \(cmd)")
+    }
+}

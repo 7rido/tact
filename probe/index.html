@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antdrive probe</title>
+<meta name="claude:search" content="A one-page test bench for a Mac desktop app. It checks which Claude app capabilities work inside an installed artifact window, times Claude calls with and without a screenshot, and reports the Mac's memory. Results appear as a list of checks with pass or fail marks and can be copied as JSON.">
+<script type="application/json" id="claude-artifacts-manifest">
+{"permissions": ["full-access", "shortcuts"]}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e8eef6);--band:light-dark(#4fb3e8,#123a5c);--bandink:light-dark(#0b1726,#e8eef6);--line:light-dark(#d9e2ec,#22384f);--ok:light-dark(#1d7a3a,#5fd38a);--bad:light-dark(#c0392b,#ff7a6b);--acc:#ff7a1a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+header{background:var(--band);color:var(--bandink);padding:28px 20px 22px}
+h1{font:600 clamp(32px,6vw,48px)/1.05 Outfit,system-ui,sans-serif;margin:0 0 8px}
+header p{margin:0;max-width:62ch}
+main{max-width:1000px;margin:0 auto;padding:20px 16px 40px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 18px}
+button{font:600 16px Inter,system-ui,sans-serif;min-height:44px;padding:0 18px;border-radius:10px;border:2px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button.main{background:var(--acc);border-color:var(--acc);color:#10223a}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+ol{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+li{display:grid;grid-template-columns:2.2em minmax(0,14em) minmax(0,1fr);gap:4px 12px;padding:12px 0;border-bottom:1px solid var(--line);align-items:start}
+.mark{font:600 20px Outfit,sans-serif;text-align:center}
+.pass{color:var(--ok)}.fail{color:var(--bad)}.wait{opacity:.5}
+.name{font-weight:600}
+.detail{overflow-wrap:anywhere}
+@media(max-width:600px){li{grid-template-columns:2em minmax(0,1fr)}.detail{grid-column:2}}
+#note{font-size:14px;opacity:.75;margin-top:16px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Antdrive milestone 0 probe</h1>
+  <p id="lead">Checks what an installed Claude app can do on this Mac before Antdrive is built on it.</p>
+</header>
+<main>
+  <div class="bar">
+    <button id="run" class="main" disabled>Run all checks</button>
+    <button id="speak" disabled>Test voice output</button>
+    <button id="dict" disabled>Test dictation</button>
+    <button id="copy" disabled>Copy results</button>
+  </div>
+  <ol id="list"></ol>
+  <p id="note">Run it from the installed app (not the browser tab). The Claude timing checks make 12 small Claude calls from your plan. Press Alt+Shift+Space once while the checks run to test the global shortcut.</p>
+</main>
+<script type="module">
+{
+const $ = (id) => document.getElementById(id);
+const results = {};
+const CHECKS = [
+  ["installed", "Running as installed app"],
+  ["caps", "Capabilities available"],
+  ["mac", "Mac model, macOS and memory"],
+  ["spawn", "Start a process and stream its output"],
+  ["shortcut", "Global shortcut Alt+Shift+Space"],
+  ["fetch", "fetch() to 127.0.0.1 from the page"],
+  ["curl", "Reach 127.0.0.1 through a child process"],
+  ["s_text_quick", "Claude, text only, quick tier"],
+  ["s_img_quick", "Claude, 1280 px image, quick tier"],
+  ["s_img_default", "Claude, 1280 px image, default tier"],
+  ["s_stream", "Claude streaming: time to first text"],
+  ["s_reads", "Claude reads the test image correctly"],
+  ["tts", "Voice output (tts.speak)"],
+  ["dictation", "Dictation in this window"],
+];
+function render() {
+  $("list").innerHTML = CHECKS.map(([id, name]) => {
+    const r = results[id];
+    const cls = !r ? "wait" : r.ok === true ? "pass" : r.ok === false ? "fail" : "";
+    const mark = !r ? "·" : r.ok === true ? "✓" : r.ok === false ? "✗" : "?";
+    return `<li><span class="mark ${cls}" aria-label="${cls || "info"}">${mark}</span><span class="name">${name}</span><span class="detail" id="d-${id}"></span></li>`;
+  }).join("");
+  for (const [id] of CHECKS) $(`d-${id}`).textContent = results[id]?.detail ?? "Not run yet";
+}
+const set = (id, ok, detail, extra) => { results[id] = { ok, detail, ...extra }; render(); };
+const ms = (t) => `${Math.round(t)} ms`;
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+render();
+
+const use = (n) => window.claude?.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
+let desktop, sample, tts, dictation, shortcutHits = 0;
+
+// A 1280x800 test frame that looks like a window, with a code word Claude must read.
+const CODE = String(Math.floor(1000 + Math.random() * 9000));
+function testImage() {
+  const c = document.createElement("canvas"); c.width = 1280; c.height = 800;
+  const g = c.getContext("2d");
+  g.fillStyle = "#f4f6f8"; g.fillRect(0, 0, 1280, 800);
+  g.fillStyle = "#dfe4ea"; g.fillRect(0, 0, 1280, 52);
+  ["#ff5f57", "#febc2e", "#28c840"].forEach((col, i) => { g.fillStyle = col; g.beginPath(); g.arc(24 + i * 22, 26, 7, 0, 7); g.fill(); });
+  g.fillStyle = "#10223a"; g.font = "600 22px sans-serif"; g.fillText("Mail — Inbox", 560, 34);
+  for (let i = 0; i < 9; i++) { g.fillStyle = i % 2 ? "#ffffff" : "#eef2f6"; g.fillRect(0, 70 + i * 64, 1280, 64); g.fillStyle = "#33475b"; g.font = "18px sans-serif"; g.fillText(`Message ${i + 1}: weekly update from the team`, 40, 110 + i * 64); }
+  g.fillStyle = "#0a84ff"; g.fillRect(1080, 700, 160, 56); g.fillStyle = "#fff"; g.font = "600 22px sans-serif"; g.fillText(`Send ${CODE}`, 1105, 736);
+  return new Promise((res) => c.toBlob(res, "image/jpeg", 0.7));
+}
+
+async function timeSample(id, prompt, opts, runs) {
+  const times = []; let last = "";
+  for (let i = 0; i < runs; i++) {
+    const t0 = performance.now();
+    try { const r = await sample(prompt, { cache: false, ...opts }); last = r.text; times.push(performance.now() - t0); }
+    catch (e) { set(id, false, `Failed: ${e.code ?? ""} ${e.message ?? e}`.trim()); return null; }
+  }
+  set(id, true, `median ${ms(median(times))} over ${runs} calls (${times.map(ms).join(", ")})`, { times });
+  return last;
+}
+
+async function run() {
+  $("run").disabled = true;
+  // Mac facts and process streaming
+  try {
+    const ex = (cmd) => desktop.childProcess.exec(cmd).then((r) => (r.stdout || "").trim());
+    const [model, os, mem] = await Promise.all([ex("sysctl -n hw.model"), ex("sw_vers -productVersion"), ex("sysctl -n hw.memsize")]);
+    const gb = Math.round(Number(mem) / 2 ** 30);
+    set("mac", true, `${model}, macOS ${os}, ${gb} GB memory`, { model, os, gb });
+  } catch (e) { set("mac", false, `exec failed: ${e.message}`); }
+  try {
+    const t0 = performance.now(); let first = null, out = "";
+    const p = desktop.childProcess.spawn("/bin/sh", ["-c", "echo one; sleep 0.3; echo two"]);
+    p.stdout.on("data", (c) => { out += c; if (first === null) first = performance.now() - t0; });
+    await new Promise((res) => p.on("exit", res));
+    const ok = out.includes("one") && out.includes("two");
+    set("spawn", ok, ok ? `streamed in chunks, first output after ${ms(first)}` : `unexpected output: ${out}`);
+  } catch (e) { set("spawn", false, e.message); }
+  // localhost
+  try {
+    const r = await fetch("http://127.0.0.1:9/", { signal: AbortSignal.timeout(2000) });
+    set("fetch", true, `allowed (status ${r.status})`);
+  } catch (e) { set("fetch", false, `blocked or refused: ${e.name}. Antdrive will reach local servers through the helper.`); }
+  try {
+    const out = await desktop.childProcess.exec("curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:9/ || true");
+    set("curl", true, `curl ran (code ${(out.stdout || "").trim() || "none"}; 000 means nothing listens, which is expected)`);
+  } catch (e) { set("curl", false, e.message); }
+  // Claude timings
+  if (!sample) {
+    for (const id of ["s_text_quick", "s_img_quick", "s_img_default", "s_stream", "s_reads"]) set(id, false, "sample is not available in this window");
+  } else {
+    const lim = await sample.limits?.().catch(() => null);
+    const img = await testImage();
+    const ask = "This is a screenshot of a Mac app. Reply with JSON only: {\"button\": \"<exact text on the blue button>\"}";
+    await timeSample("s_text_quick", "Reply with JSON only: {\"ok\": true}", { modelTier: "quick" }, 3);
+    if (!lim?.images) { set("s_img_quick", false, "images not offered by sample.limits()"); set("s_img_default", false, "images not offered"); }
+    else {
+      const a = await timeSample("s_img_quick", ask, { modelTier: "quick", images: [img] }, 3);
+      await timeSample("s_img_default", ask, { modelTier: "default", images: [img] }, 3);
+      set("s_reads", !!a && a.includes(CODE), a ? `expected "Send ${CODE}", got ${a.slice(0, 120)}` : "no answer");
+      try {
+        const t0 = performance.now(); let first = null;
+        await sample(ask, { modelTier: "quick", images: [img], cache: false, onText: ({ text }) => { if (first === null && text && !/^Thinking/.test(text)) first = performance.now() - t0; } });
+        const total = performance.now() - t0;
+        set("s_stream", first !== null, first !== null ? `first text after ${ms(first)}, done after ${ms(total)}` : "no streamed text", { first, total });
+      } catch (e) { set("s_stream", false, `Failed: ${e.code ?? e.message}`); }
+    }
+  }
+  set("shortcut", shortcutHits > 0 ? true : null, shortcutHits > 0 ? `received ${shortcutHits} press(es)` : "registered; press Alt+Shift+Space and this updates");
+  $("run").disabled = false;
+}
+
+async function boot() {
+  desktop = await use("desktop");
+  if (!desktop?.childProcess) {
+    set("installed", false, "This is not the installed app window, so desktop features are off.");
+    const state = await desktop?.install?.state?.().catch(() => null);
+    if (state === "available" || state === "installed") {
+      const b = $("run"); b.disabled = false;
+      b.textContent = state === "installed" ? "Open the installed app" : "Install as an app";
+      b.onclick = () => state === "installed" ? desktop.install.open?.() : desktop.install.request();
+      $("lead").textContent = "Install this page as an app first, then run the checks from the app window.";
+    } else {
+      $("lead").textContent = "Open this page in the Claude desktop app on your Mac and install it as an app.";
+    }
+    return;
+  }
+  set("installed", true, "desktop.childProcess is available");
+  [sample, tts, dictation] = await Promise.all(["sample", "tts", "dictation"].map(use));
+  const lim = sample ? await sample.limits?.().catch(() => null) : null;
+  set("caps", !!sample, `sample ${sample ? "yes" : "no"}${lim ? ` (images ${lim.images ? "yes" : "no"})` : ""}, tts ${tts ? "yes" : "no"}, dictation ${dictation ? "yes" : "no"}`);
+  set("tts", tts ? null : false, tts ? "available: press Test voice output" : "not available here; Antdrive falls back to the say command");
+  set("dictation", dictation ? null : false, dictation ? "available: press Test dictation and say a few words" : "not available here, as expected; voice input moves into the helper");
+  try {
+    await desktop.globalShortcut.register("Alt+Shift+Space", () => { shortcutHits++; set("shortcut", true, `received ${shortcutHits} press(es)`); });
+    set("shortcut", null, "registered; press Alt+Shift+Space to confirm");
+  } catch (e) { set("shortcut", false, `register failed: ${e.message}`); }
+  $("run").disabled = false; $("speak").disabled = !tts; $("dict").disabled = !dictation; $("copy").disabled = false;
+}
+
+$("run").addEventListener("click", () => { if (desktop?.childProcess) run(); });
+$("speak").addEventListener("click", async () => {
+  try { await tts.speak("Antdrive voice check."); set("tts", true, "spoke after a click"); }
+  catch (e) { set("tts", false, `speak failed: ${e.code ?? e.message}`); }
+});
+$("dict").addEventListener("click", async () => {
+  try {
+    let heard = "";
+    dictation.onFinal(({ text }) => { heard += " " + text; set("dictation", true, `heard: ${heard.trim()}`); });
+    dictation.onPartial(({ text }) => set("dictation", null, `partial: ${text}`));
+    await dictation.start();
+    set("dictation", null, "listening for 5 seconds…");
+    setTimeout(() => dictation.stop().catch(() => {}), 5000);
+  } catch (e) { set("dictation", false, `start failed: ${e.code ?? e.message}`); }
+});
+$("copy").addEventListener("click", async () => {
+  const text = JSON.stringify({ probe: "antdrive-m0", when: new Date().toString(), results }, null, 1);
+  try { await navigator.clipboard.writeText(text); $("copy").textContent = "Copied"; }
+  catch { $("note").textContent = text; }
+});
+boot();
+}
+</script>
+</body>
