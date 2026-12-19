@@ -17,6 +17,8 @@ extension Hands {
         let want = (a["value"] as? String) ?? (a["value"] as? NSNumber)?.stringValue ?? (a["text"] as? String) ?? ""
         let el = try AX.ref(id)
         let role = AX.role(el)
+        // Before anything is done to it: the text path below would select and delete what is there.
+        if AX.isSecure(el) { throw HelperError(AX.secureRefusal) }
         let center = try resolve(["element": id], state)
         if batchSpeed > 0 { try? glide(to: center, state) }
         Highlight.ripple(at: center)
