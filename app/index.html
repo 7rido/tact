@@ -3561,10 +3561,16 @@ const agent = {
       const sayKept = m.fileRead ? "(an answer from your files: not kept)" : say;
       // Speech heard without "Hey Tact" (only in the open window after a reply) that Tact couldn't
       // make out, and did nothing about: not spoken, not a question waiting for an answer, not kept
-      // in the conversation, and Tact goes back to waiting for "Hey Tact". Otherwise a video or
-      // people nearby kept it talking: on 19 Dec a third of planned tasks ended in a question back.
-      const unheard = this.voiceTurn?.woke === false && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
+      // in the conversation. Otherwise a video or people nearby kept it asking questions back: on
+      // 19 Dec a third of planned tasks ended in one. It still listens (see below).
+      // Only when the turn before wasn't a conversation with the user: right after a command Tact
+      // carried out, or a request that began with "Hey Tact", misheard words are most likely the
+      // user's own, and a question back ("Did you mean Chrome or Safari?") must be heard and
+      // answered (owner's Mac, 19 Dec).
+      const inTalk = !!(this.prevTurn && (this.prevTurn.acted || this.prevTurn.woke) && Date.now() - this.prevTurn.at < 60000);
+      const unheard = this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
       if (unheard) m.unheard = true;
+      if (!m.dry && !m.guide) this.prevTurn = { acted: m.steps > 0, woke: this.voiceTurn?.woke !== false, at: Date.now() };
       ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
       if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
@@ -3598,10 +3604,12 @@ const agent = {
       this.filesMade = null;
       this.undoApproved = false; this.lastTrace = null; this.lastTarget = null; early = null;
       pendingQuestion = !unheard && /\?\s*$/.test(say) ? { task: task.split("\n(You asked:")[0], question: say, at: Date.now() } : null;
-      if (unheard) { caption(NOT_HEARD, "me"); awakeUntil = 0; heardWoke = false; pushPill(); }
+      // It keeps listening: the words it couldn't make out were often the user's own, misheard mid-
+      // conversation (owner's Mac, 19 Dec: going back to waiting for "Hey Tact" there dropped what came next).
+      if (unheard) { caption(NOT_HEARD, "me"); pushPill(); }
       else if (say) speak(say);
       // The follow-up needs no "Hey Tact" for a while after a reply: 25 s (45 s picked up a video's talk).
-      if (WAKE() && !mutedHard && !unheard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000);
+      if (WAKE() && !mutedHard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000);
       this.voiceTurn = null;
     }
   },
@@ -4515,7 +4523,7 @@ let heardWoke = false, voiceTurn = null;
 // Tact's own words when it couldn't make out what it heard (measured on the owner's Mac, 17-19 Dec:
 // these replies, after speech heard without "Hey Tact", were mostly a video or people nearby).
 const UNHEARD_SAY = /\b(?:didn't|did not|couldn't|could not)\s+(?:quite\s+)?(?:catch|make out|hear|understand)\b|\bonly\s+(?:caught|heard|got)\b|\bstill only catching\b|\bnot sure what you(?:'d| would)?\s*(?:mean|meant|like|want)|\b(?:someone else|other people)\b[^.?!]*\b(?:talking|speaking|nearby)\b|\bbackground (?:audio|talk|speech|noise|sound)\b|\bpicking up\b[^.?!]*\b(?:video|tv|audio|sound)\b/i;
-const NOT_HEARD = 'Didn\'t catch that. Say "Hey Tact" and try again.';
+const NOT_HEARD = "Didn't catch that. Say it again?";
 // The recogniser is told to expect "Tact" (helper 0.15.2), but still hears it as "duck", "tack" or
 // "that" at times (measured on the owner's Mac, 18 Dec: "Hey, Duck.", "Hey, that."). Sounds close to
 // it count when a request follows; a few more count only said alone, where a mistake costs little.
