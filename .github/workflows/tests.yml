@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the helper and Tact.app's program (swift build -c release)
         working-directory: antdrive-helper-swift
+        shell: bash   # bash with -eo pipefail: swift build's own exit status fails the step
         run: |
           swift --version
-          swift build -c release 2>&1 | tee build.log
-          ! grep -E ": error:" build.log
+          swift build -c release
