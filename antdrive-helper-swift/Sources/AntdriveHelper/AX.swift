@@ -169,6 +169,7 @@ enum AX {
     /// type) when AXValue is not settable, as in many web fields.
     static func setValue(_ id: String, _ value: String) throws {
         let el = try lookup(id)
+        if isSecure(el) { throw HelperError(secureRefusal) }
         var settable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(el, "AXValue" as CFString, &settable) == .success, settable.boolValue else {
             throw HelperError("AXValue is not settable on \(id)")
@@ -195,6 +196,18 @@ enum AX {
         return all.first { sub($0) == "AXStandardWindow" } ?? all.first { sub($0) == "AXDialog" } ?? all.first
     }
     static func role(_ el: AXUIElement) -> String { attr(el, "AXRole").flatMap(asString) ?? "" }
+    /// A password field: native ones have the role, web ones (an <input type=password>) the subrole.
+    static func isSecure(_ el: AXUIElement) -> Bool {
+        role(el) == "AXSecureTextField" || attr(el, "AXSubrole").flatMap(asString) == "AXSecureTextField"
+    }
+    /// Whether the field that has keyboard focus is a password field: in the app keys go to when
+    /// one is pinned (out of sight), else in whichever app has focus.
+    static func focusedIsSecure(pid: pid_t? = nil) -> Bool {
+        let root = pid.map { AXUIElementCreateApplication($0) } ?? AXUIElementCreateSystemWide()
+        guard let v = attr(root, "AXFocusedUIElement"), let el = asElement(v) else { return false }
+        return isSecure(el)
+    }
+    static let secureRefusal = "that is a password field, and Tact never types passwords. Type it yourself, then tell me to go on"
     static func valueString(_ el: AXUIElement) -> String? {
         guard let v = attr(el, "AXValue") else { return nil }
         if let s = v as? String { return s }
@@ -211,6 +224,7 @@ enum AX {
         AXUIElementSetAttributeValue(el, "AXFocused" as CFString, kCFBooleanTrue) == .success
     }
     static func setValue(_ el: AXUIElement, _ value: String) -> Bool {
+        if isSecure(el) { return false }
         var settable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(el, "AXValue" as CFString, &settable) == .success, settable.boolValue else { return false }
         return AXUIElementSetAttributeValue(el, "AXValue" as CFString, value as CFString) == .success

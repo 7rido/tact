@@ -227,6 +227,9 @@ enum Hands {
             post(ev)
         case "type":
             guard let text = a["text"] as? String else { throw HelperError("type needs text") }
+            // The planned field itself, checked before the click: a window that isn't in front (out of
+            // sight) may not report its focused web field, which the check in typeText relies on.
+            if let id = a["element"] as? String, let r = try? AX.ref(id), AX.isSecure(r) { throw HelperError(AX.secureRefusal) }
             if hasTarget(a) {
                 // Out of sight: focus the field through accessibility when it can be, else a posted click.
                 if targetPid != nil, let id = a["element"] as? String, let r = try? AX.ref(id), AX.focus(r) {} else {
@@ -249,6 +252,14 @@ enum Hands {
                 throw HelperError("out of sight: shortcuts need the app to believe it is active, which this macOS didn't allow. Use an element or a menu item, or turn out of sight off")
             }
             Apps.refocusUserApp()
+            // Letters one key at a time, or a paste, are typing too: not into a password field.
+            // (Tab, Return, arrows and other shortcuts still work there.)
+            let parts = text.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+            let shortcut = parts.dropLast().contains { ["cmd", "command", "ctrl", "control", "super", "meta"].contains($0) }
+            let last = parts.last ?? ""
+            if (shortcut ? last == "v" : (last.count == 1 || last == "space")), AX.focusedIsSecure(pid: targetPid) {
+                throw HelperError(AX.secureRefusal)
+            }
             defer { lastKeyAt = Date() }
             let n = min(max((a["repeat"] as? NSNumber)?.intValue ?? 1, 1), 100)
             for _ in 0..<n {
@@ -273,6 +284,9 @@ enum Hands {
             guard let el = a["element"] as? String, let value = a["value"] as? String else {
                 throw HelperError("set_value needs element and value")
             }
+            // A password field is refused before anything is done to it (the fallback below
+            // would select and replace what the user typed there).
+            if let r = try? AX.ref(el), AX.isSecure(r) { throw HelperError(AX.secureRefusal) }
             // Focus first: keys typed next must land in this field, not where focus was before
             // (a date typed after set_value went into Chrome's address bar).
             if let r = try? AX.ref(el) { AX.focus(r) }
@@ -507,6 +521,9 @@ enum Hands {
     /// One character per key event: on macOS 26, events carrying several characters are dropped
     /// (measured in TextEdit), so a 20-character chunk typed nothing at all.
     static func typeText(_ text: String, _ state: HelperState) throws {
+        // Checked here, where every typed text passes (type, fill, set_value's fallback): a click
+        // can land focus in a password field that wasn't the one planned.
+        if AX.focusedIsSecure(pid: targetPid) { throw HelperError(AX.secureRefusal) }
         for ch in text {
             if state.abort { throw HelperError("aborted while typing") }
             let units = Array(String(ch).utf16) // 1 unit, or 2 for emoji and other surrogate pairs
