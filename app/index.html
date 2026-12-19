@@ -152,7 +152,7 @@
   <label title="Speak replies aloud"><input type="checkbox" id="voice" checked> 🔈 Voice</label>
   <button id="stop" title="Stop (Alt+Shift+X, or Escape twice)">■ Stop</button>
 </header>
-<input id="cmd" placeholder="Type a task and press Enter (or click Talk)">
+<input id="cmd" placeholder="Type a task and press Enter (or click Talk)" title="Enter runs it. Up and Down bring back tasks typed earlier.">
 <div id="confirm">
   <div id="confirm-text"></div>
   <button id="confirm-yes">Do it</button> <button id="confirm-no">Cancel</button>
@@ -4794,8 +4794,25 @@ async function toggleTalk() {
 }
 $("ptt").onclick = toggleTalk;
 $("stop").onclick = () => agent.stop("Stopped: you pressed Stop.");
+// Up and Down in the task box go through the tasks typed this session, as in a terminal, and back to
+// what you were typing. Kept in memory only: typed tasks can be private, so none are written to disk.
+const typed = { list: [], at: -1, draft: "" };
 $("cmd").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.target.value.trim()) { const t = e.target.value.trim(); e.target.value = ""; agent.run(withPendingQuestion(t)); }
+  const box = e.target;
+  if (e.key === "Enter" && box.value.trim()) {
+    const t = box.value.trim(); box.value = "";
+    if (typed.list.at(-1) !== t) typed.list.push(t);
+    if (typed.list.length > 30) typed.list.shift();
+    typed.at = -1;
+    agent.run(withPendingQuestion(t));
+  } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.isComposing && !e.shiftKey && typed.list.length) {
+    const up = e.key === "ArrowUp";
+    if (typed.at === -1) { if (!up) return; typed.draft = box.value; typed.at = typed.list.length; }
+    e.preventDefault();
+    typed.at = Math.max(0, typed.at + (up ? -1 : 1));
+    if (typed.at >= typed.list.length) { typed.at = -1; box.value = typed.draft; } else box.value = typed.list[typed.at];
+    box.setSelectionRange?.(box.value.length, box.value.length);
+  }
 });
 // With the wake phrase on and the microphone already allowed, Tact listens for "Hey Tact" from the start.
 if (WAKE() && hello.permissions?.microphone === true && !selfTest.running) {
