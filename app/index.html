@@ -1110,12 +1110,12 @@ async function addKey(provider) {
   if (STANDALONE && c?.ok !== false && !(extChoice() && keyHas[extChoice().provider.id] && extChoice().provider.id !== provider.id)) {
     $("tier").value = `ext:${provider.id}:${provider.models[0].id}`; lastTier = $("tier").value; await saveModel();
     await logAction({ key: provider.id, result: "saved", check: c ? { ok: c.ok } : null });
-    return `Saved in your Keychain${c?.ok ? `, and ${provider.kind === "anthropic" ? "Anthropic" : provider.name} accepts it` : ""}. ${extNotice(extChoice())}`;
+    return `Saved in ${keyStore()}${c?.ok ? `, and ${provider.kind === "anthropic" ? "Anthropic" : provider.name} accepts it` : ""}. ${extNotice(extChoice())}`;
   }
   const missing = c?.ok && c.models?.length ? provider.models.filter((m) => !c.models.includes(m.id)).map((m) => m.id) : [];
   await logAction({ key: provider.id, result: "saved", check: c ? { ok: c.ok, why: c.why ?? null, missing } : null }); // never the key: this page doesn't have it
-  if (c && !c.ok) return `Saved in your Keychain, but ${c.why}. Say "change ${provider.name} key" to enter it again.`;
-  return `Saved in your Keychain${c?.ok ? `, and ${provider.name} accepts it` : ""}.` + (missing.length ? ` It doesn't list ${missing.join(" or ")} any more, so ${missing.length === 1 ? "that model" : "those models"} may not work.` : "") +
+  if (c && !c.ok) return `Saved in ${keyStore()}, but ${c.why}. Say "change ${provider.name} key" to enter it again.`;
+  return `Saved in ${keyStore()}${c?.ok ? `, and ${provider.name} accepts it` : ""}.` + (missing.length ? ` It doesn't list ${missing.join(" or ")} any more, so ${missing.length === 1 ? "that model" : "those models"} may not work.` : "") +
     ` Say "use ${provider.name}" or pick it under Planning model to plan with it.`;
 }
 // "ext:" options in the model menu, one per model of each provider.
@@ -1150,7 +1150,7 @@ async function modelCommand(task) {
       await refreshKeys();
       if (extChoice()?.provider.id === p.id) { $("tier").value = "default"; await saveModel(); }
       rebuildModelMenu();
-      return `Removed the ${p.name} key from your Keychain.`;
+      return `Removed the ${p.name} key from ${keyStore()}.`;
     }
     return addKey(p);
   }
@@ -1956,6 +1956,8 @@ if (STANDALONE && !(extChoice() && keyHas[extChoice().provider.id])) { // the fi
 }
 const anyKey = () => providers.some((x) => keyHas[x.id]);
 if (STANDALONE) CAN_SEND_IMAGES = () => !!extChoice()?.model.images;
+// Where saved keys live, in the app's own sentences (Tact for Windows names its own store).
+const keyStore = () => "your Keychain";
 const NEEDS_KEY = 'To start, give Tact a model to think with: type "add Claude key" (or "add DeepSeek key") and paste your API key into the box. It is kept in your Keychain.';
 if (prefs.effort != null) $("effort").value = prefs.effort;
 const showEffort = () => { $("effort").style.display = $("tier").value.startsWith("claude-") ? "" : "none"; };
@@ -2032,7 +2034,7 @@ $("aikeyrm").onclick = async () => {
   await helper.call("key_delete", { provider: prov.id, base_url: prov.base }).catch(() => {});
   await refreshKeys(); rebuildModelMenu();
   if (extChoice()?.provider.id === prov.id) { $("tier").value = STANDALONE ? "ext:anthropic:claude-opus-5-5" : "default"; lastTier = $("tier").value; await saveModel(); if (!STANDALONE) $("aisrc").value = "claude"; }
-  syncAI(); tell(`Removed the ${prov.name} key from your Keychain.`);
+  syncAI(); tell(`Removed the ${prov.name} key from ${keyStore()}.`);
 };
 $("aiadd").onclick = () => { $("aiform").hidden = false; $("aiformmsg").textContent = ""; $("ainame").focus?.(); };
 $("aicancel").onclick = () => { $("aiform").hidden = true; };
