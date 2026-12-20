@@ -8,7 +8,7 @@ const absorber = () => { const f = function () {}; const p = new Proxy(f, {
 const els = new Map();
 const mkOption = (value, textContent) => ({ value, textContent });
 const el = (id) => { if (!els.has(id)) { const base = { id, value: "", checked: false, textContent: "", innerHTML: "", style: {}, dataset: {}, options: [], children: [],
-  classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, addEventListener(type, fn) { ((base.__on ??= {})[type] ??= []).push(fn); }, appendChild() {}, append() {}, focus() {}, setAttribute() {}, removeAttribute() {},
+  classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, addEventListener(type, fn) { ((base.__on ??= {})[type] ??= []).push(fn); }, appendChild() {}, append() {}, prepend(x) { (base.__shown ??= []).push(String(x?.textContent ?? x)); }, focus() {}, setAttribute() {}, removeAttribute() {},
   querySelector: () => el(id + ">q"), querySelectorAll: () => [], getContext: () => absorber(), toDataURL: () => "data:image/png;base64,", scrollIntoView() {}, remove() {}, click() {},
   getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }) };
   els.set(id, new Proxy(base, { get(t, k) { return k in t ? t[k] : (k === "then" ? undefined : absorber()); }, set(t, k, v) { t[k] = v; return true; } })); } return els.get(id); };
@@ -127,7 +127,7 @@ const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path)
   if (process.env.PERMS === "none" && ["watch", "observe", "act"].includes(m.cmd)) { setTimeout(() => cbs.out(JSON.stringify({ id: m.id, ok: false, error: { code: "no_permission", message: "Screen Recording is not granted to Tact Helper" } }) + "\n"), 1); return; }
   setTimeout(() => cbs.out(JSON.stringify({ id: m.id, ok: true, result }) + "\n"), 1); } } }; return p; };
 const files = { "prefs.json": process.env.PREFS || "{}", "macros.json": process.env.MACROS || "{}", "journal.json": "[]" };
-const desktop = new Proxy({ ...(process.env.STANDALONE === "1" ? { standalone: true } : {}), os: { homedir: async () => "/Users/test" }, childProcess: { spawn: proc },
+const desktop = new Proxy({ ...(process.env.STANDALONE === "1" ? { standalone: true } : {}), ...(process.env.OVERLAY ? { permissions: { state: async () => process.env.OVERLAY, request: async () => ({ overlay: process.env.OVERLAY }) } } : {}), os: { homedir: async () => "/Users/test" }, childProcess: { spawn: proc },
   fs: { readFile: async (p) => { if (globalThis.__files?.has(String(p))) return globalThis.__files.get(String(p)); if (String(p).endsWith(".jpg")) return new Uint8Array(4); const k = Object.keys(files).find((f) => String(p).endsWith(f)); if (k) return files[k]; throw new Error("ENOENT"); }, writeFile: async (p, d) => { (globalThis.__files ??= new Map()).set(String(p), d); }, appendFile: async (p, line) => { (globalThis.__appended ??= []).push(String(line)); if (/^\{"t":\d+,"task"/.test(String(line)) && !/"say"/.test(String(line))) (globalThis.__started ??= []).push(JSON.parse(line).task); if (/"scheduled_start"/.test(String(line))) (globalThis.__schedStarts ??= []).push(JSON.parse(line)); if (/"confirm"/.test(String(line))) (globalThis.__confirms ??= []).push(JSON.parse(line)); if (/"stats"/.test(String(line))) globalThis.__stats = JSON.parse(line).stats; if (process.env.SCENARIO && process.env.VERBOSE) console.log("  LOG", Date.now() % 100000, String(line).trim().slice(0, 230)); }, mkdir: async () => {}, readdir: async () => [] } },
   { get(t, k) { return k in t ? t[k] : (k === "then" ? undefined : absorber()); } });
 const prompts = [];
@@ -484,6 +484,21 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     const moved = acts.slice(a0).flatMap((x) => x.actions ?? []);
     t("  a hover step reaches the helper as mouse_move on that element", moved.some((x) => x.action === "mouse_move" && x.element === "e1"), JSON.stringify(moved).slice(0, 120));
     t("  and asks nothing first", (globalThis.__confirms ?? []).length === c0);
+    process.exit(0);
+  }
+  if (process.env.SCENARIO === "36") {
+    // The floating-button switch where the window can't become one (Tact.app, Tact.exe: OVERLAY=unavailable)
+    // or where it just isn't allowed yet (OVERLAY=denied).
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const shown = (document.getElementById("log").__shown ?? []).join("\n"), box = document.getElementById("ovpref");
+    if (process.env.OVERLAY === "unavailable") {
+      t("unavailable: no 'tick the box again' in the window", !/tick the box again/.test(shown), shown.slice(0, 120));
+      t("  the switch shows off and can't be ticked", box.checked === false && box.disabled === true);
+      t("  the log file still notes it", (globalThis.__appended ?? []).some((l) => /overlay: unavailable in this version/.test(l)));
+    } else {
+      t("not allowed yet: the window still says to tick it again", /tick the box again/.test(shown), shown.slice(0, 120));
+      t("  the switch stays usable", box.disabled !== true);
+    }
     process.exit(0);
   }
   if (process.env.SCENARIO === "26") {

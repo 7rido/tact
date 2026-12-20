@@ -1918,9 +1918,9 @@ if (prefs.imgStats && !prefs.imgStatsBySite) {
   }
   prefs.imgStats = merged; prefs.imgStatsBySite = true;
 }
-let overlayOn = false, panelBounds = null, inTask = false;
+let overlayOn = false, panelBounds = null, inTask = false, overlayState = null;
 if (prefs.overlay) {
-  const st = await desktop.permissions.state("overlay").catch(() => "unavailable");
+  const st = overlayState = await desktop.permissions.state("overlay").catch(() => "unavailable");
   if (st === "granted") {
     try {
       // Only set options when the window doesn't have them yet: a setOptions call can reload the page.
@@ -1931,9 +1931,16 @@ if (prefs.overlay) {
         await desktop.window.setOptions(OVERLAY_OPTS);
       overlayOn = true; document.body.classList.add("ovmode"); document.documentElement.classList.add("ovmode"); document.documentElement.style.colorScheme = "normal"; }
     catch (e) { ui.log(`overlay: ${e.message}`); }
-  } else ui.log(`overlay is ${st}: tick the box again to allow it`);
+  } else if (st === "unavailable") ui.note("overlay: unavailable in this version");
+  else ui.log(`overlay is ${st}: tick the box again to allow it`);
 }
-$("ovpref").checked = !!prefs.overlay;
+$("ovpref").checked = !!prefs.overlay && overlayState !== "unavailable";
+// Tact.app and Tact.exe draw their own floating button, and this window can't become one there:
+// the box would only say "tick it again" (seen in a picture of Tact.exe on Windows, 19 Dec).
+if (overlayState === "unavailable") {
+  $("ovpref").disabled = true;
+  $("ovpref").closest?.("label")?.setAttribute("title", "Not available in this version: it has its own floating button.");
+}
 $("sounds").checked = prefs.sounds !== false;
 // Speaking replies aloud: remembered between launches (it used to come back on at every start).
 if (!prefs.speakRepair1) { if (prefs.speak === false) prefs.speak = true; prefs.speakRepair1 = true; } // (see the note above $("voice"))
