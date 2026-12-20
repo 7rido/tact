@@ -40,7 +40,11 @@ EDITS = [
     # Keys are kept in Windows Credential Manager, not a Keychain: the first-run line and the help say so.
     ("const NEEDS_KEY = 'To start, give Tact a model to think with: type \"add Claude key\" (or \"add DeepSeek key\") and paste your API key into the box. It is kept in your Keychain.';",
      "const NEEDS_KEY = winWords('To start, give Tact a model to think with: type \"add Claude key\" (or \"add DeepSeek key\") and paste your API key into the box. It is kept in your Keychain.');\n"
-     'if (ON_WINDOWS) for (const w = document.createTreeWalker($("help"), NodeFilter.SHOW_TEXT); w.nextNode();) w.currentNode.nodeValue = winWords(w.currentNode.nodeValue);'),
+     'if (ON_WINDOWS) for (const w = document.createTreeWalker($("help"), NodeFilter.SHOW_TEXT); w.nextNode();) w.currentNode.nodeValue = winWords(w.currentNode.nodeValue);\n'
+     'if (ON_WINDOWS) $("aikey").title = "Opens a secure Windows box for the key: it goes into Windows Credential Manager and never into this window";'),
+    # The messages after saving or removing a key name the same store.
+    ('const keyStore = () => "your Keychain";',
+     'const keyStore = () => winWords("your Keychain");'),
     # 2. The planner is told it is on Windows.
     ('// Always added, whatever the planner files say: changing these needs an app update (and the',
      WIN_RULE.strip() + '\n// Always added, whatever the planner files say: changing these needs an app update (and the'),
