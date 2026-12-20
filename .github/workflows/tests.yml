@@ -23,9 +23,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Unit tests (voice answers, remembered tasks, schedules, wake phrase)
+      - name: Unit tests (voice answers, remembered tasks, schedules, wake phrase, secrets masked)
         run: |
-          for t in tests/answer_test.mjs tests/recall_test.mjs tests/sched_test.mjs tests/wake_test.mjs; do
+          for t in tests/answer_test.mjs tests/recall_test.mjs tests/sched_test.mjs tests/wake_test.mjs tests/mask_test.mjs; do
             echo "== $t"; node "$t" || exit 1
           done
       - name: Smoke scenarios (tests/run_smoke.sh)
