@@ -34,8 +34,13 @@ EDITS = [
      '// The app\'s own sentences in Windows terms (only on Windows). Never used on text that holds data\n'
      '// (file names, what the model said, what was read): those stay as they are.\n'
      'const winWords = (s) => !ON_WINDOWS || s == null ? s : String(s).replace(/\\bthe Trash\\b/g, "the Recycle Bin").replace(/\\bTrash\\b/g, "Recycle Bin")\n'
-     '  .replace(/\\bFinder\\b/g, "File Explorer").replace(/\\bthe menu bar\\b/g, "the notification area").replace(/\\bSystem Settings\\b/g, "Settings");\n'
+     '  .replace(/\\bFinder\\b/g, "File Explorer").replace(/\\bthe menu bar\\b/g, "the notification area").replace(/\\bSystem Settings\\b/g, "Settings")\n'
+     '  .replace(/\\byour Keychain\\b/g, "Windows Credential Manager");\n'
      'const TRASH = () => ON_WINDOWS ? "the Recycle Bin" : "the Trash";'),
+    # Keys are kept in Windows Credential Manager, not a Keychain: the first-run line and the help say so.
+    ("const NEEDS_KEY = 'To start, give Tact a model to think with: type \"add Claude key\" (or \"add DeepSeek key\") and paste your API key into the box. It is kept in your Keychain.';",
+     "const NEEDS_KEY = winWords('To start, give Tact a model to think with: type \"add Claude key\" (or \"add DeepSeek key\") and paste your API key into the box. It is kept in your Keychain.');\n"
+     'if (ON_WINDOWS) for (const w = document.createTreeWalker($("help"), NodeFilter.SHOW_TEXT); w.nextNode();) w.currentNode.nodeValue = winWords(w.currentNode.nodeValue);'),
     # 2. The planner is told it is on Windows.
     ('// Always added, whatever the planner files say: changing these needs an app update (and the',
      WIN_RULE.strip() + '\n// Always added, whatever the planner files say: changing these needs an app update (and the'),
