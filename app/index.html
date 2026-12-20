@@ -966,9 +966,13 @@ and which shared app you can work in, or open a shared app if the task names one
 
 // Fewer tokens, faster answers: drop disabled and unlabeled-unfocused elements, short labels,
 // "AX" prefix off, at most 90 elements (the focused one always kept).
-function describeObservation(obs, withImage) {
+function listedElements(obs) {
   let list = obs.elements.filter((e) => e.focused || (!e.disabled && (e.label || e.value)));
   if (list.length > 90) list = list.filter((e, i) => i < 90 || e.focused);
+  return list;
+}
+function describeObservation(obs, withImage) {
+  const list = listedElements(obs);
   const els = list.map((e) =>
     `${e.id} ${e.role.replace(/^AX/, "")} ${JSON.stringify(String(e.label ?? "").slice(0, 60))}${e.value ? ` =${JSON.stringify(String(e.value).slice(0, 60))}` : ""}` +
     ` @ ${Math.round(e.frame[0])},${Math.round(e.frame[1])} ${Math.round(e.frame[2])}x${Math.round(e.frame[3])}` +
@@ -986,6 +990,53 @@ function describeObservation(obs, withImage) {
     ...(seenLines(obs).length ? [`Seen on screen (words read from the pixels; use the id like an element id, e.g. {"action":"left_click","element":"s3"}):\n` +
       seenLines(obs).map((w) => `${w.id} ${JSON.stringify(String(w.text).slice(0, 80))} @ ${Math.round(w.frame[0])},${Math.round(w.frame[1])} ${Math.round(w.frame[2])}x${Math.round(w.frame[3])}`).join("\n")] : []),
   ].join("\n");
+}
+
+// "What is this?" with the mouse on something: the planner is told where the pointer is and what is
+// under it, so "this", "that one", "click here" and "what's under my cursor" can be understood.
+// (Idea from Benson, github.com/kenveroworks/benson, MIT; reimplemented here.) "This page", "this
+// email", "this window" mean the app and don't count, and neither does "that" as a joining word
+// ("make sure that it saved", "the file that I downloaded").
+const POINT_NOUN = String.raw`(?:button|icon|link|thing|item|image|picture|photo|word|menu|option|field|box|checkbox|control|toggle|switch|slider|row|cell|column|entry|symbol|logo|badge|label|bit|part|spot|area|thumbnail|card|tile|dot|arrow|number|line)s?`;
+const NOT_ADJ = String.raw`(?!(?:the|a|an|is|was|are|were|it|its|you|i|we|they|he|she|my|your|our|their|to|and|or|of|in|on|for|at|with)\b)`;
+const POINTING_RE = new RegExp([
+  String.raw`\b(?:under|beneath|below|at|near)\s+(?:the|my)\s+(?:mouse|cursor|pointer)\b`,
+  String.raw`\bwhere\s+(?:the|my)\s+(?:mouse|cursor|pointer)\b`,
+  String.raw`\b(?:mouse|cursor|pointer)\s+is\s+(?:on|over|at|pointing)\b`,
+  String.raw`\b(?:pointing|hovering)\s+(?:at|to|over|on)\b`,
+  String.raw`\b(?:this|that|these|those)\s+ones?\b`,
+  String.raw`\b(?:this|that|these|those)\s+(?:${NOT_ADJ}[a-z]+\s+)?${POINT_NOUN}\b`,
+  String.raw`\b(?:what|what's|whats|who|who's|which)(?:\s+(?:is|are|was|does|do|did))?\s+(?:this|that)(?=\s*(?:[?.!,]|$)|\s+(?:do|does|mean|means|say|says|called|for|here|there)\b)`,
+  String.raw`\bwhat\s+(?:this|that)\s+(?:is|does|means|says)\b`,
+  String.raw`\b(?:click|tap|press|hit|open|select|choose|pick|explain|describe|drag|hover over|delete|remove|toggle|rename|identify|define|translate|tell me about|what about|how about)\s+(?:on\s+)?(?:this|that)(?=\s*(?:[?.!,]|$)|\s+(?:one|for me|please|and|then|to me|thing|here|there)\b)`,
+  String.raw`\b(?:click|tap|press|type|paste|drop|put|right|over)\s+here\b`,
+  String.raw`\b(?:this|that)\s+(?:right\s+)?(?:here|there)\b`,
+].join("|"), "i");
+// Tested on the user's own words: not on Tact's question quoted with an answer, nor the note on words added mid-task.
+const pointsAt = (task) => POINTING_RE.test(String(task ?? "").replace(/[\u2018\u2019]/g, "'").replace(/You asked: "[\s\S]*?"\. The user answered:/g, "").replace(/\(this wins over the original\)/g, ""));
+// Where the pointer is, in screen points (as the elements' frames are), or null. Both helpers answer
+// cursor_position, in pixels of the newest look's picture (hence the conversion, as for "coordinate").
+// Read once per task, before the takeover guard is armed: the user's hand is on the mouse. A helper
+// that refuses (private mode, busy) leaves the feature off.
+async function pointerNow() {
+  const r = await helper.call("act", { actions: [{ action: "cursor_position" }], settle_ms: 0, fast: true }).catch(() => null);
+  const o = r?.results?.[0]?.ok ? r.results[0].output : null;
+  if (!Number.isFinite(o?.x) || !Number.isFinite(o?.y)) return null;
+  return [Math.round(imgOrigin[0] + o.x * toScreen), Math.round(imgOrigin[1] + o.y * toScreen)];
+}
+// The planner's line: the point, and the smallest listed element (or word read from the pixels) holding it.
+function pointerNote(task, obs, at, withImage = false) {
+  if (!Array.isArray(at) || !pointsAt(task)) return "";
+  const [x, y] = at;
+  const inside = (f) => Array.isArray(f) && f[2] > 0 && f[3] > 0 && x >= f[0] && y >= f[1] && x <= f[0] + f[2] && y <= f[1] + f[3];
+  const hits = [
+    ...listedElements(obs).filter((e) => inside(e.frame)).map((e) => ({ area: e.frame[2] * e.frame[3],
+      what: `${e.id} ${e.role.replace(/^AX/, "")} ${JSON.stringify(String(e.label ?? "").slice(0, 60))}${e.value ? ` =${JSON.stringify(String(e.value).slice(0, 60))}` : ""}` })),
+    ...seenLines(obs).filter((w) => inside(w.frame)).map((w) => ({ area: w.frame[2] * w.frame[3], what: `${w.id} ${JSON.stringify(String(w.text).slice(0, 80))} (words read from the pixels)` }))];
+  hits.sort((a, b) => a.area - b.area);
+  const px = withImage ? ` (in the screenshot: ${Math.round((x - imgOrigin[0]) / toScreen)}, ${Math.round((y - imgOrigin[1]) / toScreen)})` : "";
+  return `\nWhen the task was given, the mouse pointer was at (${x}, ${y})${px}, ${hits.length ? `on ${hits[0].what}` : "not on any listed element"}. ` +
+    `If the task says "this", "that" or "here" about something on screen, it most likely means what is under the pointer.`;
 }
 
 async function fileBlob(path) { return Object.assign(new Blob([await desktop.fs.readFile(path)], { type: "image/jpeg" }), { antPath: path }); }
@@ -1225,14 +1276,14 @@ function filesNote(op, o) {
 }
 
 // Streams the plan; calls onLine(obj) for each complete JSON line as it arrives.
-async function planStream({ task, history, obs, imageBlob, signal, onLine, imageNote = "", m = null, film = [], clip = null, quick = false }) {
+async function planStream({ task, history, obs, imageBlob, signal, onLine, imageNote = "", m = null, film = [], clip = null, quick = false, pointer = null }) {
   const tCall = now();
   const visual = !!imageBlob || VISUAL_TASK.test(task) || visualFirst(obs);
   const lesson = lessonNote(task);
   if (m && lesson) m.lesson = true;
   const talk = convoText();
   const prompt = `${await plannerText(obs.app?.name, visual)}\n\n${TALK_RULE}\n\n${SELF_RULE()}${FILES() ? `\n\n${FILES_RULE}` : ""}${lesson ? `\n\n${lesson}` : ""}${talk ? `\n\nThe conversation so far (oldest first):\n${talk}` : ""}\n\nToday: ${new Date().toDateString()}\n\nTask: ${task}\n\nSo far:\n${history.slice(-25).join("\n") || "(nothing yet)"}` +
-    `\n\n${describeObservation(obs, !!imageBlob && !imageNote)}${imageNote ? `\n${imageNote}` : ""}` + spotsNote(obs) +
+    `\n\n${describeObservation(obs, !!imageBlob && !imageNote)}${imageNote ? `\n${imageNote}` : ""}` + pointerNote(task, obs, pointer, !!imageBlob && !imageNote) + spotsNote(obs) +
     (imageBlob ? `\nWhen you click by "coordinate", add "label":"<the name of what you click>", so the place is remembered for next time.` : "") +
     (memoryNote(task, obs) ? `\n${memoryNote(task, obs)}` : "") +
     (obs.image?.crop === "window" && imageBlob && !imageNote ? `\nThe screenshot shows this app's window only (plus any open menu), not the whole screen.` : "") +
@@ -3075,6 +3126,9 @@ const agent = {
     const m = { speculative: false, start: now(), plans: 0, modelMs: 0, actMs: 0, steps: 0, images: 0, firstActionAt: null, tactic: false };
     const history = [];
     let say = "", wantImage = false;
+    // "What is this?": where the pointer was when the task was given (the plan made while the user
+    // talked read it then). Every plan of this task gets that place, even after Tact's own clicks move the pointer.
+    this.pointer = spec && spec.pointer !== undefined ? spec.pointer : pointsAt(task) ? await pointerNow() : null;
     await logAction({ task });
     // The always-on-top panel would cover what Tact clicks: shrink to the button for the task.
     const panelWasOpen = overlayOn && !fabOn;
@@ -3488,10 +3542,10 @@ const agent = {
             catch (err) {
               if (planSignal.aborted || got) throw err;
               m.speculative = false; // the early plan failed before it said anything: plan normally
-              await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan });
+              await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan, pointer: this.pointer });
             }
           } else
-          await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan });
+          await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan, pointer: this.pointer });
         } catch (e) {
           await chain.catch(() => {});
           if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
@@ -3687,7 +3741,7 @@ const agent = {
       const t0 = now(); m.plans++;
       ui.status("Planning (dry run, nothing will be done)…");
       await planStream({ task, history: ["- DRY RUN: list every step to the end as if each one worked; nothing will actually run."], obs, imageBlob,
-        signal: this.ctrl.signal, onLine: (l) => { if (l.thought) header = l; else if (l.do && l.do.action !== "screenshot") steps.push(l.do); else if (l.end) end = l; } });
+        signal: this.ctrl.signal, pointer: this.pointer, onLine: (l) => { if (l.thought) header = l; else if (l.do && l.do.action !== "screenshot") steps.push(l.do); else if (l.end) end = l; } });
       m.modelMs += now() - t0;
       const items = [];
       const lines = steps.map((a, i) => {
@@ -3727,7 +3781,7 @@ const agent = {
         m.plans++;
         const t0 = now();
         const prompt = `${GUIDE_PROMPT}\n\n${await guideTips(obs.app?.name)}\n\nToday: ${new Date().toDateString()}\n\nWhat the user wants to learn: ${task}` +
-          `\n\nSo far:\n${history.slice(-12).join("\n") || "(nothing yet)"}\n\n${describeObservation(obs, !!imageBlob)}\n\nYour JSON lines:`;
+          `\n\nSo far:\n${history.slice(-12).join("\n") || "(nothing yet)"}\n\n${describeObservation(obs, !!imageBlob)}${pointerNote(task, obs, this.pointer, !!imageBlob)}\n\nYour JSON lines:`;
         const r = await askModel(prompt, { images: imageBlob ? [imageBlob] : undefined, signal: this.ctrl.signal });
         m.modelMs += now() - t0;
         const shows = []; let end = null, look = false;
@@ -4855,6 +4909,7 @@ function speculate(text) {
   const task = pendingWrap(text);
   const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {
+    s.pointer = pointsAt(task) ? await pointerNow() : null; // before the look: both use the same picture-to-screen map
     s.obs = await observe({ image: false });
     // Where the task's first plan will want a picture (an app or site that needed one before, a
     // visual task, a screen with little text), the plan made while the user talks takes it too, so
@@ -4866,7 +4921,7 @@ function speculate(text) {
       if (imageBlob) s.image = true;
     }
     if (!imageBlob && s.obs.elements.length < MIN_ELEMENTS_TEXT_ONLY) throw new Error("needs a screenshot");
-    await planStream({ task: s.task, history: [], obs: s.obs, imageBlob, signal: s.ctrl.signal, quick: s.quick,
+    await planStream({ task: s.task, history: [], obs: s.obs, imageBlob, signal: s.ctrl.signal, quick: s.quick, pointer: s.pointer,
       onLine: (l) => (s.sink ? s.sink(l) : s.lines.push(l)) });
   })();
   s.done.catch(() => {});
