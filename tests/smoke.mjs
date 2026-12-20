@@ -138,12 +138,12 @@ const PLAN = [
   '{"do":{"action":"wait_for","text":"Wizard complete","timeout":5}}',
   '{"do":{"action":"left_click","find":"Start"},"check":"Count: 1"}',
   '{"end":true,"done":true,"say":"All done."}'].join("\n");
-const sample = Object.assign(async (prompt, opts) => { prompts.push(prompt); if (!/A Mac agent says it finished/.test(prompt)) (globalThis.__sampleOpts ??= []).push({ modelTier: opts?.modelTier, model: opts?.model, effort: opts?.effort, images: opts?.images?.length ?? 0 });
+const sample = Object.assign(async (prompt, opts) => { prompts.push(prompt); if (!/A Mac agent says (it finished|it did one step)/.test(prompt)) (globalThis.__sampleOpts ??= []).push({ modelTier: opts?.modelTier, model: opts?.model, effort: opts?.effort, images: opts?.images?.length ?? 0 });
   const PLAN2 = ['{"thought":"press reset then start","risk":"none"}', '{"do":{"action":"left_click","element":"s6"},"check":"Count: 0"}',
     '{"do":{"action":"left_click","element":"s4"},"check":"Count: 1"}', '{"end":true,"done":true,"say":"Reset, then started: the count is 1."}'].join("\n");
   const verify = /A Mac agent says it finished/.test(prompt);
   if (verify) globalThis.__verifies = (globalThis.__verifies ?? 0) + 1;
-  const text = verify ? '{"complete": true, "why": "", "say": "Verified."}' : globalThis.__sampleTexts?.length ? globalThis.__sampleTexts.shift() : stPlan(prompt) ?? (process.env.SCENARIO === "2" ? PLAN2 : process.env.SCENARIO ? PLAN : "");
+  const text = /A Mac agent says it did one step/.test(prompt) ? (globalThis.__stepWorked ?? '{"worked": false, "why": "stand-in"}') : verify ? '{"complete": true, "why": "", "say": "Verified."}' : globalThis.__sampleTexts?.length ? globalThis.__sampleTexts.shift() : stPlan(prompt) ?? (process.env.SCENARIO === "2" ? PLAN2 : process.env.SCENARIO ? PLAN : "");
   if (opts?.images?.length) globalThis.__imagesSent = (globalThis.__imagesSent ?? 0) + opts.images.length;
   opts?.onText?.({ text }); return { text }; }, { limits: async () => ({ images: true }) });
 globalThis.claude = { use: async (n) => (n === "desktop" ? desktop : n === "sample" && process.env.STANDALONE !== "1" ? sample : null) };
@@ -537,6 +537,31 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     await a.run("force quit the example app"); clearTimeout(no); await sleep2(200);
     t("a click on Force Quit asks first, even in a plan marked no risk", globalThis.__confirms.some((c) => /Force Quit/.test(c.confirm)), JSON.stringify(globalThis.__confirms.map((c) => c.confirm)));
     t("  and answered No, nothing is clicked", !acts.some((x) => (x.actions ?? []).some((y) => y.element === "e1")));
+    process.exit(0);
+  }
+  if (process.env.SCENARIO === "39") {
+    // A check missed although the screen changed: a short yes/no on whether the step worked, before
+    // a whole new plan; only in a plan with no risk.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleep2(300);
+    const planCalls = () => prompts.filter((p) => !/A Mac agent says/.test(p)).length;
+    const asks = () => prompts.filter((p) => /A Mac agent says it did one step/.test(p)).length;
+    const run = async (risk, worked, task) => {
+      nActs = 0; acts.length = 0; globalThis.__stepWorked = JSON.stringify({ worked, why: "stand-in" });
+      const plan = J({ thought: "two clicks", risk }, { do: { action: "left_click", element: "e1" }, check: "A made-up heading" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Done." });
+      globalThis.__sampleTexts = [plan, J({ thought: "again", risk }, { end: true, done: true, say: "Done." })];
+      const p0 = planCalls(), q0 = asks(), c = setTimeout(() => __emit("pill_click", { button: "no" }), 1500);
+      await a.run(task); clearTimeout(c); await sleep2(200);
+      return { plans: planCalls() - p0, asks: asks() - q0, clicks: acts.length };
+    };
+    let r = await run("none", true, "press the example button twice");
+    t("the step worked: one quick yes/no, the plan carries on, no second plan", r.asks === 1 && r.plans === 1 && r.clicks === 2, JSON.stringify(r));
+    r = await run("none", false, "press the other example button twice");
+    t("the step didn't work: a new plan, as before", r.asks === 1 && r.plans >= 2, JSON.stringify(r));
+    r = await run("delete", true, "delete the example item twice");
+    t("a plan with a risk: no yes/no, a new plan as before", r.asks === 0 && r.plans >= 2, JSON.stringify(r));
+    globalThis.__stepWorked = undefined;
     process.exit(0);
   }
   if (process.env.SCENARIO === "26") {
