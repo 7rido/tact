@@ -27,6 +27,14 @@ enum Keys {
     }
     static func isLocal(_ host: String) -> Bool { ["127.0.0.1", "localhost", "::1"].contains(host.lowercased()) }
 
+    /// A test copy (ANTDRIVE_ROOT, a stand-in home: Tact.app sets it for TACT_HOME, and test scripts do)
+    /// never touches this Mac's login Keychain, not even to ask which keys exist: its keys live in memory
+    /// for the run. (A hidden test copy once asked the owner's Keychain which keys exist, 20 Dec 2026.)
+    static let standIn = ProcessInfo.processInfo.environment["ANTDRIVE_ROOT"] != nil
+    private static var memory: [String: String] = [:]
+    private static let memoryLock = NSLock()
+    private static func inMemory<T>(_ f: (inout [String: String]) -> T) -> T { memoryLock.lock(); defer { memoryLock.unlock() }; return f(&memory) }
+
     static func get(_ provider: String, _ host: String) -> String? { read(provider, host).key }
     /// The key, or why not: errSecItemNotFound when none is saved, anything else when the Keychain
     /// has one but won't hand it over (so "no key" and "can't read the key" are told apart).
@@ -34,6 +42,7 @@ enum Keys {
     static func read(_ provider: String, _ host: String, quiet: Bool = false) -> (key: String?, status: OSStatus) {
         // Tests against a stand-in server on this Mac take their made-up key from the environment.
         if isLocal(host), let t = ProcessInfo.processInfo.environment["ANTDRIVE_TEST_KEY"] { return (t, errSecSuccess) }
+        if standIn { return inMemory { m in m[account(provider, host)] }.map { ($0, errSecSuccess) } ?? (nil, errSecItemNotFound) }
         var q = query(provider, host)
         q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
         if quiet { q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail }
@@ -44,11 +53,13 @@ enum Keys {
     }
     static func has(_ provider: String, _ host: String) -> Bool {
         if isLocal(host), ProcessInfo.processInfo.environment["ANTDRIVE_TEST_KEY"] != nil { return true } // a test's stand-in provider on this Mac
+        if standIn { return inMemory { m in m[account(provider, host)] != nil } }
         var q = query(provider, host)
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
     }
     @discardableResult static func set(_ provider: String, _ host: String, _ key: String) -> Bool {
+        if standIn { inMemory { m in m[account(provider, host)] = key }; return true }
         SecItemDelete(query(provider, host) as CFDictionary)
         var q = query(provider, host)
         q[kSecValueData as String] = Data(key.utf8)
@@ -57,6 +68,7 @@ enum Keys {
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
     @discardableResult static func delete(_ provider: String, _ host: String) -> Bool {
+        if standIn { inMemory { m in m[account(provider, host)] = nil }; return true }
         let s = SecItemDelete(query(provider, host) as CFDictionary)
         return s == errSecSuccess || s == errSecItemNotFound
     }
