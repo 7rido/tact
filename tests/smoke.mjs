@@ -147,11 +147,14 @@ const sample = Object.assign(async (prompt, opts) => { prompts.push(prompt); if 
   if (verify) globalThis.__verifies = (globalThis.__verifies ?? 0) + 1;
   const text = /A Mac agent says it did one step/.test(prompt) ? (globalThis.__stepWorked ?? '{"worked": false, "why": "stand-in"}') : verify ? '{"complete": true, "why": "", "say": "Verified."}' : globalThis.__sampleTexts?.length ? globalThis.__sampleTexts.shift() : stPlan(prompt) ?? (process.env.SCENARIO === "2" ? PLAN2 : process.env.SCENARIO ? PLAN : "");
   if (opts?.images?.length) globalThis.__imagesSent = (globalThis.__imagesSent ?? 0) + opts.images.length;
+  // A scripted reply can also be an Error (thrown, as a busy model's) or { hang: true } (no answer until cancelled).
+  if (text instanceof Error) throw text;
+  if (text && typeof text === "object" && text.hang) return new Promise((_, rej) => opts?.signal?.addEventListener("abort", () => rej(Object.assign(new Error("cancelled"), { name: "AbortError" })), { once: true }));
   opts?.onText?.({ text }); return { text }; }, { limits: async () => ({ images: true }) });
 globalThis.claude = { use: async (n) => (n === "desktop" ? desktop : n === "sample" && process.env.STANDALONE !== "1" ? sample : null) };
 const m = src.match(/<script type="module">([\s\S]*?)<\/script>/);
 const file = process.argv[2] + ".smoke.mjs";
-fs.writeFileSync(file, m[1] + "\n;globalThis.awake = typeof awake === 'function' ? awake : () => false; globalThis.__done = { agent, LABS, labsOn: labsOn(), HELPER_10, observeArgs: observeArgs({ image: true, ocr: true, film: 2 }), prefs: typeof prefs === 'object' ? prefs : null, askModel: typeof askModel === 'function' ? askModel : null, tier: () => document.getElementById('tier').value, sched: typeof schedTick === 'function' ? { tick: schedTick, queue: taskQueue, list: () => schedules } : null };\n");
+fs.writeFileSync(file, m[1] + "\n;globalThis.awake = typeof awake === 'function' ? awake : () => false; globalThis.__done = { agent, LABS, labsOn: labsOn(), HELPER_10, observeArgs: observeArgs({ image: true, ocr: true, film: 2 }), prefs: typeof prefs === 'object' ? prefs : null, askModel: typeof askModel === 'function' ? askModel : null, setStall: typeof STALL_FIRST_MS === 'number' ? (a, b) => { STALL_FIRST_MS = a; STALL_FLOWING_MS = b; } : null, tier: () => document.getElementById('tier').value, sched: typeof schedTick === 'function' ? { tick: schedTick, queue: taskQueue, list: () => schedules } : null };\n");
 process.on("unhandledRejection", (e) => { console.log("UNHANDLED", e?.stack?.split("\n").slice(0, 3).join(" | ")); });
 const t = setTimeout(() => { console.log("TIMEOUT: start-up did not finish; helper commands sent:", sent.join(",")); process.exit(2); }, 25000);
 try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.10:", __done.HELPER_10, "· switches on:", __done.labsOn.join(", ") || "none", "· look args:", JSON.stringify(__done.observeArgs)); 
