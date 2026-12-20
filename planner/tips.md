@@ -10,5 +10,9 @@
 - Checks: write a short phrase that will show in this app's window or open menu right after the
   step (a title, a button, a file name). Don't check for things in other apps' windows (Force
   Quit, system dialogs) or for text that only appears much later; leave "check" out instead.
+- Force quit an app (only when asked to force quit, or when it won't quit): key cmd+alt+escape, then
+  {"action":"screenshot"}: the Force Quit window isn't in the screen text. Then click the app's row
+  and the Force Quit button by coordinate, each with "label". It loses unsaved work: set risk
+  "delete". To just quit an app, open_app it and press cmd+q.
 - open_app takes an installed app's name ("Google Chrome", "Notes"). A website is never an app:
   use open_url with its address.
