@@ -111,7 +111,7 @@ function stPlan(prompt) {
   if (/to the Trash with a file action/.test(task)) return J({ thought: "trash it", risk: "delete" }, { do: { action: "files", op: "trash", path: SB + "/Sorted/hello.txt" } }, { end: true, done: true, say: "It's in the Trash." });
   return null;
 }
-const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path))) globalThis.__emit = (event, data) => cbs.out?.(JSON.stringify({ event, data }) + "\n"); const p = { stdout: { on: (e, f) => (cbs.out = f) }, stderr: { on() {} }, on(e, f) { if (e === "exit" && !/antdrive-helper/.test(String(path))) setTimeout(() => f(0), 5); }, stdin: { write(line) { const m = JSON.parse(line); sent.push(m.cmd);
+const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path))) globalThis.__emit = (event, data) => cbs.out?.(JSON.stringify({ event, data }) + "\n"); const p = { stdout: { on: (e, f) => (cbs.out = f) }, stderr: { on() {} }, on(e, f) { if (e === "exit" && !/antdrive-helper/.test(String(path))) setTimeout(() => f(0), 5); }, stdin: { write(line) { const m = JSON.parse(line); sent.push(m.cmd); if (m.cmd === "guard") globalThis.__armed = !!m.args?.armed;
   const result = m.cmd === "hello" ? { protocol: 1, version: process.env.HELPER_VERSION || "0.14.0-swift", impl: "swift", permissions: process.env.PERMS === "none" ? { accessibility: false, screen_recording: false, input_monitoring: false, microphone: false, disclaimed: true } : { accessibility: true, screen_recording: true, input_monitoring: true, microphone: true, disclaimed: true }, screen: obs.screen }
     : m.cmd === "observe" ? (observes.push(m.args), process.env.SCENARIO ? scriptedObs(m.args ?? {}) : obs)
     : m.cmd === "key_status" ? { has: { deepseek: globalThis.__key === true, minimax: globalThis.__key === true, anthropic: globalThis.__key === true } }
@@ -122,6 +122,7 @@ const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path)
     : m.cmd === "pill" ? ((globalThis.__pills ??= []).push(m.args), {})
     : m.cmd === "settings" ? lookMock(m.args ?? {})
     : m.cmd === "act" && m.args.actions[0].action === "files" ? (acts.push(m.args), { executed: 1, results: [filesMock(m.args.actions[0])], stopped: null })
+    : m.cmd === "act" && m.args.actions[0].action === "cursor_position" ? ((globalThis.__pointerReads ??= []).push({ ...m.args, armed: globalThis.__armed === true }), { executed: 1, results: [globalThis.__pointer ? { index: 0, ok: true, ms: 0, output: globalThis.__pointer } : { index: 0, ok: false, ms: 0, error: "unknown action: cursor_position" }], stopped: null })
     : m.cmd === "act" ? (acts.push(m.args), nActs++, { executed: 1, results: [{ index: 0, ok: true, ms: 1 }], stopped: null }) : m.cmd === "a11y_state" ? {} : m.cmd === "voices" ? { voices: [] } : m.cmd === "stt_locales" ? { locales: [] } : {};
   // A Mac where nothing has been allowed yet: looking at the screen is refused.
   if (process.env.PERMS === "none" && ["watch", "observe", "act"].includes(m.cmd)) { setTimeout(() => cbs.out(JSON.stringify({ id: m.id, ok: false, error: { code: "no_permission", message: "Screen Recording is not granted to Tact Helper" } }) + "\n"), 1); return; }
@@ -562,6 +563,52 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     r = await run("delete", true, "delete the example item twice");
     t("a plan with a risk: no yes/no, a new plan as before", r.asks === 0 && r.plans >= 2, JSON.stringify(r));
     globalThis.__stepWorked = undefined;
+    process.exit(0);
+  }
+  if (process.env.SCENARIO === "41") {
+    // "What is this?" with the pointer on something: the plan is told where the pointer is (in screen
+    // points; the helper answers in picture pixels, here at 2 points each) and the smallest listed
+    // element under it. Tasks that don't point, or point at the whole page, get no such line.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    globalThis.__obsHook = (o) => ({ ...o, map: { origin: [0, 0], to_screen: 2 }, window: { title: "Example Notes", frame: [0, 0, 1600, 1000] },
+      elements: [E("e1", "Button", "Close"), E("e2", "Group", "Example toolbar", { frame: [700, 400, 500, 80] }), E("e14", "Button", "Export", { frame: [790, 418, 60, 24] }), ...filler] });
+    const done = J({ thought: "say what it is", risk: "none" }, { end: true, done: true, say: "It's the Export button." });
+    const planFor = (task) => prompts.filter((p) => p.includes(`\nTask: ${task}\n`)).slice(-1)[0] ?? "";
+    const pointerLine = (p) => (p.match(/\n(When the task was given, the mouse pointer[^\n]*)/) ?? [])[1] ?? "";
+    await sleep2(300);
+    globalThis.__pointer = { x: 406, y: 215 }; // = (812, 430) in screen points
+    globalThis.__sampleTexts = [J({ thought: "open them", risk: "none" }, { end: true, done: true, say: "They're open." })];
+    let r0 = (globalThis.__pointerReads ?? []).length;
+    await a.run("open the example notes"); await sleep2(100);
+    t("(b) a task that points at nothing: no pointer line, and the pointer isn't read", planFor("open the example notes") && !pointerLine(planFor("open the example notes")) && (globalThis.__pointerReads ?? []).length === r0,
+      pointerLine(planFor("open the example notes")));
+    globalThis.__sampleTexts = [done]; r0 = (globalThis.__pointerReads ?? []).length;
+    await a.run("what is this?"); await sleep2(100);
+    let line = pointerLine(planFor("what is this?"));
+    t("(a) \"what is this?\": the plan gets the pointer's place in screen points and the button under it", /mouse pointer was at \(812, 430\), on e14 Button "Export"/.test(line), line);
+    t("  the smallest element under the pointer wins (not the toolbar around it)", line && !/e2 Group/.test(line));
+    const rd = (globalThis.__pointerReads ?? []).slice(-1)[0];
+    t("  the pointer is read once, alone, before the takeover guard is armed (the hand is on the mouse)", (globalThis.__pointerReads ?? []).length === r0 + 1 && rd?.actions?.length === 1 && rd.armed === false && rd.fast === true, JSON.stringify(rd));
+    globalThis.__sampleTexts = [J({ thought: "the page", risk: "none" }, { end: true, done: true, say: "It's a page of example notes." })];
+    await a.run("summarize this page"); await sleep2(100);
+    t("(c) \"summarize this page\": no pointer line", planFor("summarize this page") && !pointerLine(planFor("summarize this page")), pointerLine(planFor("summarize this page")));
+    globalThis.__pointer = { x: 1000, y: 650 }; globalThis.__sampleTexts = [done];
+    await a.run("what's under my mouse?"); await sleep2(100);
+    line = pointerLine(planFor("what's under my mouse?"));
+    t("nothing listed under the pointer: its place is still given", /mouse pointer was at \(2000, 1300\), not on any listed element/.test(line), line);
+    globalThis.__pointer = undefined; globalThis.__sampleTexts = [done];
+    await a.run("click that one"); await sleep2(100);
+    t("a helper that doesn't answer cursor_position: no line, the task still plans", planFor("click that one") && !pointerLine(planFor("click that one")));
+    // Typed, with a pause: the plan made while the user pauses reads the pointer, and Enter uses it.
+    const box = document.getElementById("cmd");
+    const fire = (type, ev = {}) => { for (const f of box.__on?.[type] ?? []) f({ target: box, isComposing: false, shiftKey: false, preventDefault() {}, ...ev }); };
+    globalThis.__pointer = { x: 406, y: 215 }; globalThis.__sampleTexts = [done]; r0 = (globalThis.__pointerReads ?? []).length;
+    box.value = "what does this button do"; fire("input"); await sleep2(1000);
+    fire("keydown", { key: "Enter" }); await sleep2(200); while (a.running) await sleep2(50); await sleep2(100);
+    line = pointerLine(planFor("what does this button do"));
+    t("planned while the user paused: that plan has the pointer line and is used", /on e14 Button "Export"/.test(line) && /using the plan made while you talked/.test((globalThis.__appended ?? []).join("\n")), line);
+    t("  and the pointer was read once for it", (globalThis.__pointerReads ?? []).length === r0 + 1, `${(globalThis.__pointerReads ?? []).length - r0} read(s)`);
     process.exit(0);
   }
   if (process.env.SCENARIO === "26") {
