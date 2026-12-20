@@ -6,7 +6,8 @@
 //   * a 40 x 25 tile signature per frame tells what changed and where
 //   * "screen_changed" fires when the screen starts changing, "screen_settled" once it
 //     has been still for 150 ms; act uses the same signal instead of fixed waits
-// The Claude app's own windows are excluded, so the Antdrive overlay never reaches the model.
+// The Claude app's own windows are excluded, so the Antdrive overlay never reaches the model, and so
+// are password managers and sign-in prompts (Privacy.alwaysHidden).
 
 import AVFoundation
 import CoreImage
@@ -69,8 +70,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         touch()
         let target = wanted ?? (isRunning ? displayID : CGMainDisplayID())
         if isRunning {
-            if target == displayID { return }
+            // A password manager or sign-in prompt that opened after the stream started isn't in its
+            // filter yet (a filter lists the apps running when it was made): start again so it is.
+            let hiddenAppeared = hiddenAppsChanged()
+            if target == displayID && !hiddenAppeared { return }
             stop()
+            if hiddenAppeared { lock.lock(); film = []; latest = nil; lock.unlock() }
         }
         self.maxSide = maxSide
         guard CGPreflightScreenCaptureAccess() else {
@@ -89,17 +94,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             throw HelperError("no display")
         }
         displayID = display.displayID
-        // Never capture the Claude app or our own highlight rings.
-        let me = getpid()
-        let excluded = content.applications.filter {
-            Self.excludedBundles.contains($0.bundleIdentifier) || Apps.isClaude($0.bundleIdentifier) || $0.processID == me
-        }
-        // Private mode: only the picked apps' windows are drawn; the rest of the display is black.
-        let allowed = Privacy.apps
-        let filter = allowed.isEmpty
-            ? SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
-            : SCContentFilter(display: display, including: content.applications.filter { allowed.contains($0.bundleIdentifier) && $0.processID != me },
-                              exceptingWindows: [])
+        let filter = Self.filter(display, content)
+        let hiddenNow = Set(content.applications.filter { Privacy.isAlwaysHidden($0.bundleIdentifier) }.map(\.processID))
+        lock.lock(); hiddenInFilter = hiddenNow; inclusiveFilter = Privacy.isOn; lock.unlock()
 
         let w = Double(display.width), h = Double(display.height) // points
         let k = min(1.0, Double(maxSide) / max(w, h))
@@ -136,11 +133,59 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         for _ in 0..<40 where frameSeq == seq0 { usleep(25_000) }
     }
 
+    /// What every capture shows: never the Claude app, our own highlight rings, or an always-hidden
+    /// app (password managers, sign-in prompts); in private mode only the picked apps, the rest black.
+    static func filter(_ display: SCDisplay, _ content: SCShareableContent) -> SCContentFilter {
+        let me = getpid(), allowed = Privacy.apps
+        if allowed.isEmpty {
+            return SCContentFilter(display: display, excludingApplications: content.applications.filter {
+                excludedBundles.contains($0.bundleIdentifier) || Apps.isClaude($0.bundleIdentifier) || $0.processID == me
+                    || Privacy.isAlwaysHidden($0.bundleIdentifier) }, exceptingWindows: [])
+        }
+        return SCContentFilter(display: display, including: content.applications.filter {
+            allowed.contains($0.bundleIdentifier) && $0.processID != me && !Privacy.isAlwaysHidden($0.bundleIdentifier) }, exceptingWindows: [])
+    }
+
+    /// Always-hidden apps the stream's filter leaves out (a filter can only name apps that were
+    /// running when it was made), and whether it is a private-mode filter (then nothing unpicked shows).
+    private var hiddenInFilter: Set<pid_t> = []
+    private var inclusiveFilter = false
+    /// Whether an always-hidden app now has a window on screen that the stream's filter doesn't leave
+    /// out (it started, or first showed a window, after the stream did). Cheap when none is running.
+    func hiddenAppsChanged() -> Bool {
+        lock.lock(); let seen = hiddenInFilter, inclusive = inclusiveFilter; lock.unlock()
+        if inclusive { return false }
+        let fresh = Set(NSWorkspace.shared.runningApplications.filter { Privacy.isAlwaysHidden($0.bundleIdentifier) }
+            .map(\.processIdentifier)).subtracting(seen)
+        if fresh.isEmpty { return false }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { ($0[kCGWindowOwnerPID as String] as? pid_t).map(fresh.contains) ?? false }
+    }
+    /// Twice a second while the stream runs: a password manager or sign-in prompt that just appeared
+    /// gets the stream started again without it, and the frames kept for the live view are dropped,
+    /// so not even the filmstrip shows it. (observe checks too, in start().) Called once at start-up.
+    static func watchHiddenApps(on queue: DispatchQueue) {
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 1, repeating: 0.5)
+        var last = Date.distantPast
+        t.setEventHandler {
+            // At most once in 2 s from here, should a window ever stay unlisted by ScreenCaptureKit.
+            guard shared.isRunning, Date().timeIntervalSince(last) > 2, shared.hiddenAppsChanged() else { return }
+            last = Date()
+            do { try shared.restart() } catch { log("capture restart for a hidden app failed: \(error)") }
+        }
+        t.resume()
+        hiddenWatch = t
+    }
+    private static var hiddenWatch: DispatchSourceTimer?
+
     /// Starts again with the current filter (private mode changed).
     func restart() throws {
         guard isRunning else { return }
         let d = displayID
         stop()
+        // Frames kept from before may show what the new filter hides (a password manager that just opened).
+        lock.lock(); film = []; latest = nil; lock.unlock()
         try start(maxSide: maxSide, display: d)
     }
 
@@ -376,11 +421,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let db = CGDisplayBounds(display.displayID)
         let r = rect.intersection(db).integral
         guard r.width >= 4, r.height >= 4 else { throw HelperError("region is off screen") }
-        let me = getpid(), allowed = Privacy.apps
-        let filter = allowed.isEmpty
-            ? SCContentFilter(display: display, excludingApplications: content.applications.filter {
-                Self.excludedBundles.contains($0.bundleIdentifier) || Apps.isClaude($0.bundleIdentifier) || $0.processID == me }, exceptingWindows: [])
-            : SCContentFilter(display: display, including: content.applications.filter { allowed.contains($0.bundleIdentifier) && $0.processID != me }, exceptingWindows: [])
+        let filter = Self.filter(display, content)
         let cfg = SCStreamConfiguration()
         cfg.sourceRect = CGRect(x: r.minX - db.minX, y: r.minY - db.minY, width: r.width, height: r.height)
         let backing = Double(NSScreenScale.of(display.displayID))
@@ -411,11 +452,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let db = CGDisplayBounds(display.displayID)
         let r = rect.intersection(db)
         guard r.width >= 4, r.height >= 4 else { throw HelperError("zoom region is off screen") }
-        let me = getpid(), allowed = Privacy.apps
-        let filter = allowed.isEmpty
-            ? SCContentFilter(display: display, excludingApplications: content.applications.filter {
-                Self.excludedBundles.contains($0.bundleIdentifier) || Apps.isClaude($0.bundleIdentifier) || $0.processID == me }, exceptingWindows: [])
-            : SCContentFilter(display: display, including: content.applications.filter { allowed.contains($0.bundleIdentifier) && $0.processID != me }, exceptingWindows: [])
+        let filter = Self.filter(display, content)
         let cfg = SCStreamConfiguration()
         cfg.sourceRect = CGRect(x: r.minX - db.minX, y: r.minY - db.minY, width: r.width, height: r.height)
         let backing = Double(NSScreenScale.of(display.displayID))

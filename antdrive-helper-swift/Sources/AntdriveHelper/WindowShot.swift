@@ -60,6 +60,8 @@ enum WindowShot {
     static func window(_ id: CGWindowID, maxSide: Int) throws -> Shot {
         guard CGPreflightScreenCaptureAccess() else { throw HelperError("Screen Recording is not granted to Tact Helper") }
         guard let w = scWindow(id) else { throw HelperError("window \(id) not found") }
+        // A password manager or sign-in prompt is never pictured (Privacy.alwaysHidden).
+        guard !Privacy.isAlwaysHidden(w.owningApplication?.bundleIdentifier) else { throw HelperError("that window is private") }
         let f = w.frame
         guard f.width >= 4, f.height >= 4 else { throw HelperError("window \(id) has no size") }
         let backing = Double(NSScreenScale.of(Screen.display(containing: f)))

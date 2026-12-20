@@ -12,6 +12,7 @@
 
 import AppKit
 import ApplicationServices
+import Carbon
 import Foundation
 
 enum AX {
@@ -196,16 +197,59 @@ enum AX {
         return all.first { sub($0) == "AXStandardWindow" } ?? all.first { sub($0) == "AXDialog" } ?? all.first
     }
     static func role(_ el: AXUIElement) -> String { attr(el, "AXRole").flatMap(asString) ?? "" }
-    /// A password field: native ones have the role, web ones (an <input type=password>) the subrole.
+    /// A field Tact never types into. A password field: native ones have the role, web ones (an
+    /// <input type=password>) the subrole. Or a text field whose label or placeholder reads like a
+    /// password, PIN, card security code or one-time code (many web code boxes are plain text fields).
     static func isSecure(_ el: AXUIElement) -> Bool {
-        role(el) == "AXSecureTextField" || attr(el, "AXSubrole").flatMap(asString) == "AXSecureTextField"
+        let r = role(el), sub = attr(el, "AXSubrole").flatMap(asString) ?? ""
+        if r == "AXSecureTextField" || sub == "AXSecureTextField" { return true }
+        // Text entry only (a "Forgot password?" link or a "Search passwords" box is fine).
+        guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(r), sub != "AXSearchField" else { return false }
+        let names = ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp"].compactMap { attr(el, $0).flatMap(asString) }
+            + [linkedLabel(el)].compactMap { $0 }
+        return names.contains(where: looksLikePassword)
     }
-    /// Whether the field that has keyboard focus is a password field: in the app keys go to when
-    /// one is pinned (out of sight), else in whichever app has focus.
+
+    /// Whole words only: "PIN" and "Passcode" count, "Pinned" and "Spinner" don't.
+    static let passwordWords: Set<String> = [
+        "password", "passwd", "passcode", "passphrase", "pin", "cvv", "cvv2", "cvc", "cvc2", "csc", "otp", "totp", "2fa",
+        "passwort", "kennwort", "contrasena", "senha", "wachtwoord", "losenord", "adgangskode", "salasana",
+    ]
+    static let passwordPhrases: [[String]] = [
+        ["one", "time", "code"], ["verification", "code"], ["security", "code"], ["authentication", "code"],
+        ["auth", "code"], ["login", "code"], ["sign", "in", "code"], ["mot", "de", "passe"],
+    ]
+    /// Whether a field's label or placeholder reads like a password, passcode, PIN, card code or one-time code.
+    static func looksLikePassword(_ label: String) -> Bool {
+        let words = label.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        if words.contains(where: passwordWords.contains) { return true }
+        return passwordPhrases.contains { p in
+            words.count >= p.count && (0...(words.count - p.count)).contains { Array(words[$0..<($0 + p.count)]) == p }
+        }
+    }
+
+    /// Whether the field that has keyboard focus is one Tact never types into: in the app keys go to
+    /// when one is pinned (out of sight), else in whichever app has focus. Also true while macOS
+    /// Secure Input is on for the app the keys would go to: a sudo or ssh password prompt in Terminal,
+    /// and some Electron and web password boxes, turn it on without showing a password field.
     static func focusedIsSecure(pid: pid_t? = nil) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if secureInputBlocks([pid, front].compactMap { $0 }) { return true }
         let root = pid.map { AXUIElementCreateApplication($0) } ?? AXUIElementCreateSystemWide()
         guard let v = attr(root, "AXFocusedUIElement"), let el = asElement(v) else { return false }
         return isSecure(el)
+    }
+
+    /// Secure Input is on and was turned on by one of these apps. macOS names the app that holds it
+    /// (its responsible app: Terminal for a sudo prompt) in the session's kCGSSessionSecureInputPID, so
+    /// a stray app holding it elsewhere doesn't block typing here. If it's on but no app is named, the
+    /// answer is yes: better to ask the person to type than to type into a password prompt.
+    static func secureInputBlocks(_ pids: [pid_t]) -> Bool {
+        guard IsSecureEventInputEnabled() else { return false }
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let holder = (d["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value, holder > 0 else { return true }
+        return pids.contains(holder)
     }
     static let secureRefusal = "that is a password field, and Tact never types passwords. Type it yourself, then tell me to go on"
     static func valueString(_ el: AXUIElement) -> String? {
@@ -284,7 +328,7 @@ enum AX {
         }
     }
 
-    private static func linkedLabel(_ node: AXUIElement) -> String? {
+    static func linkedLabel(_ node: AXUIElement) -> String? {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(node, kAXTitleUIElementAttribute as CFString, &ref) == .success,
               let r = ref, CFGetTypeID(r) == AXUIElementGetTypeID() else { return nil }
