@@ -3391,7 +3391,12 @@ const agent = {
           }
           prevChanged = changesView(a); prevLoad = isLoad(a, planObs.app?.name);
           lastCheckOk = false;
-          if (line.check && FAST() && !isLoad(a, planObs.app?.name) && !RISKY_STEP(a)) {
+          // The Go to Folder box (cmd+shift+g, in Finder and in Open/Save dialogs) shows no text the
+          // screen lists, so a check on it always missed and cost a whole new plan (owner's logs,
+          // 17-19 Dec: 8 times). Wait for it to open instead; the typing that follows is the check.
+          if (line.check && a.action === "key" && /^cmd\+shift\+g$/i.test(normKey(String(a.text ?? "")))) {
+            await helper.once("screen_settled", 600); lastCheckOk = false;
+          } else if (line.check && FAST() && !isLoad(a, planObs.app?.name) && !RISKY_STEP(a)) {
             // Fastest: one quick look; if it isn't there yet, go on and settle it before the next
             // keyboard step or at the end of the chunk.
             const o = await checkLook(line.check, planObs);
