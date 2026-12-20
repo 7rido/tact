@@ -1431,7 +1431,7 @@ function leadAction(task) {
 const titleCase = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
 
 // ------------------------------------------------------------------ safety gate
-const RISKY_LABEL = /\b(send|post|reply|tweet|publish|delete|remove|trash|erase|empty|buy|purchase|order|pay|checkout|subscribe|submit|confirm|transfer|sign|share)\b/i;
+const RISKY_LABEL = /\b(send|post|reply|tweet|publish|delete|remove|trash|erase|empty|buy|purchase|order|pay|checkout|subscribe|submit|confirm|transfer|sign|share|force quit)\b/i; // force quit: unsaved work is lost
 // Whether CLICKING something with this name needs an OK. What made an email row ask as if it cost
 // money (19 Dec) was that it is a row, holding a whole subject line: for rows, cells, text, links and
 // headings with a long name only the first words count. Buttons, menu items and names of unknown role
@@ -3408,10 +3408,11 @@ const agent = {
           }
           prevChanged = changesView(a); prevLoad = isLoad(a, planObs.app?.name);
           lastCheckOk = false;
-          // The Go to Folder box (cmd+shift+g, in Finder and in Open/Save dialogs) shows no text the
-          // screen lists, so a check on it always missed and cost a whole new plan (owner's logs,
-          // 17-19 Dec: 8 times). Wait for it to open instead; the typing that follows is the check.
-          if (line.check && a.action === "key" && /^cmd\+shift\+g$/i.test(normKey(String(a.text ?? "")))) {
+          // The Go to Folder box (cmd+shift+g, in Finder and in Open/Save dialogs) and the Force Quit
+          // window (cmd+alt+escape) show no text the screen lists, so a check on them always missed
+          // and cost a whole new plan (owner's logs, 17-19 Dec: 8 and 6 times). Wait for them to open
+          // instead; the next step is the check.
+          if (line.check && a.action === "key" && /^(cmd\+shift\+g|cmd\+alt\+esc(?:ape)?)$/i.test(normKey(String(a.text ?? "")))) {
             await helper.once("screen_settled", 600); lastCheckOk = false;
           } else if (line.check && FAST() && !isLoad(a, planObs.app?.name) && !RISKY_STEP(a)) {
             // Fastest: one quick look; if it isn't there yet, go on and settle it before the next

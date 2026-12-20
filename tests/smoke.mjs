@@ -518,6 +518,27 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  its three steps ran in order", JSON.stringify(steps.slice(0, 3)) === JSON.stringify(["key cmd+shift+g", "type ~/Example Folder", "key Return"]), JSON.stringify(steps));
     process.exit(0);
   }
+  if (process.env.SCENARIO === "38") {
+    // Force Quit: its window shows no text the screen lists, so a check on cmd+alt+escape costs no new
+    // plan; and a click on "Force Quit" (unsaved work is lost) asks first.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleep2(300);
+    const planCalls = () => prompts.filter((p) => !/A Mac agent says/.test(p)).length;
+    let p0 = planCalls(), l0 = (globalThis.__appended ?? []).length;
+    globalThis.__sampleTexts = [J({ thought: "open it", risk: "none" }, { do: { action: "key", text: "alt+cmd+Escape" }, check: "Force Quit Applications" }, { end: true, done: true, say: "The Force Quit window is open." })];
+    await a.run("open the force quit window"); await sleep2(200);
+    const replans = (globalThis.__appended ?? []).slice(l0).filter((l) => /replan: after step 1 \(key/.test(l)).length;
+    t("no new plan for the Force Quit window's check", replans === 0 && planCalls() === p0 + 1, `${planCalls() - p0} plan(s), ${replans} replan(s)`);
+    globalThis.__obsHook = (o) => ({ ...o, elements: [E("e1", "Button", "Force Quit"), ...filler] });
+    globalThis.__sampleTexts = [J({ thought: "quit the example app", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Force quit it." })];
+    globalThis.__confirms = []; acts.length = 0;
+    const no = setTimeout(() => __emit("pill_click", { button: "no" }), 900);
+    await a.run("force quit the example app"); clearTimeout(no); await sleep2(200);
+    t("a click on Force Quit asks first, even in a plan marked no risk", globalThis.__confirms.some((c) => /Force Quit/.test(c.confirm)), JSON.stringify(globalThis.__confirms.map((c) => c.confirm)));
+    t("  and answered No, nothing is clicked", !acts.some((x) => (x.actions ?? []).some((y) => y.element === "e1")));
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "39") {
     // A check missed although the screen changed: a short yes/no on whether the step worked, before
     // a whole new plan; only in a plan with no risk.
