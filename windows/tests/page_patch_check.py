@@ -20,6 +20,7 @@ t("Windows: cmd+d (pressed as Ctrl+D, which deletes in File Explorer and Outlook
 t("Windows: the Mac's own risky keys still ask", ["cmd+return", "cmd+backspace", "cmd+shift+d", "cmd+alt+backspace"].every((k) => RISKY_KEYS.test(k)));
 t("Windows: plain keys don't", !["cmd+c", "cmd+v", "cmd+s", "Return", "cmd+shift+t"].some((k) => RISKY_KEYS.test(k)));
 t("Windows: the app's sentences say Recycle Bin and File Explorer", winWords("Bring it back from the Tact item in the menu bar.") === "Bring it back from the Tact item in the notification area." && TRASH() === "the Recycle Bin");
+t("Windows: keys are said to be kept in Windows Credential Manager, not the Keychain", winWords("It is kept in your Keychain.") === "It is kept in Windows Credential Manager.");
 t("a missing sentence stays missing (no \"undefined\")", winWords(null) === null && winWords(undefined) === undefined);
 console.log(out.join("\n"));'''])
 mac = js.replace("const winWords", "const ON_WINDOWS = false;\nconst winWords", 1)
@@ -27,7 +28,7 @@ win = js.replace("const winWords", "const ON_WINDOWS = true;\nconst winWords", 1
 macjs = r'''
 const m = [];
 if (RISKY_KEYS.test("cmd+d")) { console.log("FAIL Mac: cmd+d must not ask (Finder's Duplicate)"); process.exitCode = 1; } else console.log("ok   Mac: unchanged (cmd+d is Finder's Duplicate, no ask)");
-if (winWords("the Trash") !== "the Trash" || TRASH() !== "the Trash") { console.log("FAIL Mac: words changed"); process.exitCode = 1; } else console.log("ok   Mac: words unchanged");'''
+if (winWords("the Trash") !== "the Trash" || winWords("your Keychain") !== "your Keychain" || TRASH() !== "the Trash") { console.log("FAIL Mac: words changed"); process.exitCode = 1; } else console.log("ok   Mac: words unchanged");'''
 bad = 0
 for code in [win, mac.split("\nconst out = [];")[0] + macjs]:
     r = subprocess.run(["node", "-e", code], capture_output=True, text=True)
