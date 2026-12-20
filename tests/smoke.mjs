@@ -155,6 +155,18 @@ process.on("unhandledRejection", (e) => { console.log("UNHANDLED", e?.stack?.spl
 const t = setTimeout(() => { console.log("TIMEOUT: start-up did not finish; helper commands sent:", sent.join(",")); process.exit(2); }, 25000);
 try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.10:", __done.HELPER_10, "· switches on:", __done.labsOn.join(", ") || "none", "· look args:", JSON.stringify(__done.observeArgs)); 
   const a = __done.agent; console.log("commands sent to the helper:", [...new Set(sent)].join(", "));
+  // A scenario can also live in its own file, tests/scenarios/<number>.mjs, exporting
+  // `default async (ctx) => {…}`: new scenarios go there, so pull requests that add one don't all edit
+  // the same lines here. ctx gives what the scenarios below use; nActs is read and set through it.
+  const scenarioFile = process.env.SCENARIO ? new URL(`./scenarios/${process.env.SCENARIO}.mjs`, import.meta.url) : null;
+  if (scenarioFile && fs.existsSync(scenarioFile)) {
+    const ctx = { a, sent, acts, observes, prompts, J, E, filler, el, emit: (event, data) => __emit(event, data),
+      t: (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : ""),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      get nActs() { return nActs; }, set nActs(v) { nActs = v; } };
+    await (await import(scenarioFile.href)).default(ctx);
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "12") {
     // Sizes by asking, and file steps.
     const P = __done.prefs, real = () => prompts.filter((p) => !/A Mac agent says/.test(p)), logged = () => [...[...(globalThis.__files ?? new Map()).entries()].filter(([k]) => /journal|macros|prefs/.test(k)).map(([, v]) => String(v)), ...(globalThis.__appended ?? [])].join("\n");
@@ -471,41 +483,6 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     const calls = (globalThis.__sampleOpts ?? []).slice(o0);
     t("  and it is used: one planning call, not a second with a picture", /using the plan made while you talked/.test(logs) && calls.length === 1, JSON.stringify(calls.map((o) => o.images)));
     t("  and its step ran", acts.length === a0 + 1, `${acts.length - a0} action(s)`);
-    process.exit(0);
-  }
-  if (process.env.SCENARIO === "40") {
-    // Secrets on screen are masked in what the model is sent (maskSecrets): a key in a field, a token in a
-    // label, the window title and words read off the pixels, a card number in the page text. The model
-    // gets placeholders and the ordinary text around them; the page itself still works with the real
-    // text (a check on the real card number passes locally). All values are made up, built from pieces.
-    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
-    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
-    const rnd = "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA";
-    const key = "sk-ant-" + "x".repeat(40), gh = "ghp_" + rnd + "abcd", aws = "AKIA" + "ABCDEFGH23456789";
-    const jwt = ["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NSJ9", "c2lnbmF0dXJlLXZhbHVlLWhlcmU"].join(".");
-    const card = ["4242", "4242", "4242", "4242"].join(" "), amex = ["3782", "822463", "10005"].join(" ");
-    const secrets = [key, gh, aws, jwt, card, card.replace(/ /g, ""), amex, "x".repeat(40), rnd];
-    globalThis.__obsHook = (o) => ({ ...o, window: { title: "Keys · " + aws, frame: [0, 0, 1200, 800] },
-      elements: [E("e1", "Button", "Show card"), E("e2", "Button", "Copy key"), { ...E("e3", "TextField", "API key"), value: key }, E("e4", "Button", "Revoke " + gh), ...filler],
-      texts: ["Card on file: " + card, "Backup card " + amex, "Order 1234 5678 9012 3456", "Call +1 415 555 0100"],
-      seen: [{ id: "s1", text: "Bearer " + jwt, frame: [40, 400, 300, 20] }] });
-    await sleep2(300);
-    const p0 = prompts.length, a0 = acts.length;
-    globalThis.__stepWorked = '{"worked": true, "why": "stand-in: it worked"}';
-    globalThis.__sampleTexts = [J({ thought: "show it, then copy", risk: "none" }, { do: { action: "left_click", element: "e1" }, check: card },
-      { do: { action: "left_click", element: "e2" }, check: "Copied to the clipboard" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Copied the key." })];
-    await a.run("copy my example key"); await sleep2(400); while (a.running) await sleep2(50); await sleep2(300);
-    const sentNow = prompts.slice(p0), plan = sentNow.find((p) => !/A Mac agent says/.test(p)) ?? "";
-    const verify = sentNow.find((p) => /A Mac agent says it finished/.test(p)), worked = sentNow.find((p) => /A Mac agent says it did one step/.test(p));
-    const leaks = secrets.filter((x) => sentNow.some((p) => p.includes(x)));
-    t("no made-up secret is in any prompt sent", sentNow.length >= 2 && leaks.length === 0, `${sentNow.length} prompt(s); leaked: ${leaks.map((x) => x.slice(0, 8) + "…").join(", ") || "none"}`);
-    t("  the plan's prompt has the placeholders", ["[hidden key]", "[hidden token]", "[hidden card number]"].every((x) => plan.includes(x)) && /Window: Keys · \[hidden key\]/.test(plan) && /"API key" =\"?\[hidden key\]/.test(plan.replace(/\\"/g, "")) , plan.match(/e3 [^\n]*/)?.[0]);
-    t("  and the ordinary text around them", ["Card on file: [hidden card number]", "Backup card [hidden card number]", "Order 1234 5678 9012 3456", "Call +1 415 555 0100", '"Show card"', '"Revoke [hidden key]"', "Bearer [hidden token]"].every((x) => plan.includes(x)));
-    t("  and tells the model what the placeholders mean", /shown to you as \[hidden \.\.\.\]/.test(plan));
-    t("the step check (stepWorked) prompt was sent, masked", !!worked && worked.includes("[hidden key]") && worked.includes("Order 1234 5678 9012 3456"), worked ? "" : "no stepWorked prompt");
-    t("the done check (verifyDone) prompt was sent, masked", !!verify && verify.includes("[hidden card number]") && verify.includes("[hidden key]"), verify ? "" : "no verifyDone prompt");
-    const steps = acts.slice(a0).flatMap((x) => x.actions ?? []).map((x) => x.element);
-    t("the page still sees the real text: the check on the real card number passed, both steps ran", JSON.stringify(steps) === JSON.stringify(["e1", "e2", "e1"]) && !(globalThis.__appended ?? []).some((l) => /expected "4242/.test(l)), JSON.stringify(steps));
     process.exit(0);
   }
   if (process.env.SCENARIO === "35") {
