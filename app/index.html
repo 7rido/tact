@@ -493,7 +493,7 @@ class Helper {
 ui.status("Starting: helper…");
 const helper = new Helper();
 try { helper.start(); } catch (e) { ui.status(`Could not start the helper: ${e.message}`); throw e; }
-helper.on("user_takeover", (d) => { logAction({ takeover: d }); agent.stop("You took over, so I stopped."); });
+helper.on("user_takeover", (d) => { logAction({ takeover: d }); agent.stop("You took over, so I paused. Say continue when you want me to go on."); });
 helper.on("stop_requested", () => { if (demo && !agent.running) finishDemo(); else agent.stop("Stopped (Escape twice)."); });
 // Without Input Monitoring the ⚠ line for it already says what is missing: the helper's own reason
 // goes to the log file only. Any other reason gets a sentence (a first start showed the raw code).
@@ -2935,7 +2935,7 @@ const agent = {
     m.actMs += now() - t0; m.steps++;
     if (m.firstActionAt == null) m.firstActionAt = now() - m.start;
     await logAction({ action: bound, result: r });
-    if (r.stopped === "user_takeover") throw new StopTask("You took over, so I stopped.");
+    if (r.stopped === "user_takeover") throw new StopTask("You took over, so I paused. Say continue when you want me to go on.");
     if (r.stopped === "aborted") throw new StopTask(this.stopReason || "Stopped.");
     return r;
   },
@@ -3010,6 +3010,7 @@ const agent = {
     if (STANDALONE && !this.running && !(extChoice() && keyHas[extChoice().provider.id])) { this.lastSay = NEEDS_KEY; tell(NEEDS_KEY); return; }
     // Queue and schedules: "after that …" while something runs, "every weekday at 8:30 …", "what's scheduled".
     if (!this.fromAgent && !demo && await queueCommand(task, this.running)) return;
+    if (!this.fromAgent && !this.running && !/\(You were doing this task when the user took over/.test(task)) resumable = null; // a new task: the paused one is dropped
     // Show me once: while a demonstration is being watched, words go to it ("done", its name).
     if (demo && !this.running && !this.fromAgent) { await demoInput(task); return; }
     if (!this.running && !this.fromAgent) {
@@ -3622,6 +3623,9 @@ const agent = {
       const unheard = this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
       if (unheard) m.unheard = true;
       if (!m.dry && !m.guide) this.prevTurn = { acted: m.steps > 0, woke: this.voiceTurn?.woke !== false, at: Date.now() };
+      // A takeover pauses: "continue" in the next 5 minutes carries the task on (see RESUME_RE).
+      if (/^You took over/.test(say) && !m.dry && !m.guide && !selfTest.running)
+        resumable = { task: task.split("\n(You were doing this task when the user took over")[0], done: history.filter((h) => h.startsWith("- ")).slice(-12), at: Date.now() };
       ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
       if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
@@ -3807,6 +3811,10 @@ const QUEUE_RE = /^(?:and\s+)?(?:after that|afterwards|after this|when (?:you're
 const QUEUE_THEN = /^(?:and\s+)?then[,:]?\s+(.{3,})$/i; // only while something is running
 const QUEUE_LIST = /^(?:what(?:'s| is) (?:in the queue|queued|waiting|next)|show (?:me )?(?:the )?queue)\??$/i;
 const QUEUE_CLEAR = /^(?:clear|empty|cancel|drop) (?:the |my )?queue[.!]?$/i;
+// Taking over the mouse pauses a task (idea from Benson, MIT): for 5 minutes "continue" carries it on
+// from the screen as it is, told what was already done.
+const RESUME_RE = /^(?:(?:ok(?:ay)?|alright|now|yes|yeah)[,\s]+)?(?:(?:you can |please )?(?:continue|carry on|keep going|go on|go ahead|resume|go back to it|finish it|finish that)(?: please| now| then)?|(?:you can )?(?:continue|carry on) (?:with )?(?:it|that|what you were doing|the task))[.!]?$/i;
+let resumable = null; // { task, done: ["- step ok" …], at } after a takeover
 const QUEUE_GO = /^(?:go on|carry on|continue|resume)(?: with (?:the )?(?:queue|rest))?[.!]?$/i;
 const SCHED_LIST = /^(?:what(?:'s| is) (?:scheduled|on (?:the|my) schedule)|(?:list|show)(?: me)? (?:my |the )?schedules?)\??$/i;
 const SCHED_CANCEL = /^(?:cancel|delete|remove|stop) (?:the )?(?:schedule(?:d task)? |task )?(?:number |#)?(\d+)[.!]?$/i;
@@ -3951,6 +3959,13 @@ async function queueCommand(task, running) {
   if (QUEUE_LIST.test(t)) return answer(taskQueue.length ? `Waiting: ${taskQueue.map((x, i) => `${i + 1}. ${x.task}`).join("; ")}.` : "Nothing is waiting.");
   if (QUEUE_CLEAR.test(t)) { const n = taskQueue.length; taskQueue.length = 0; queuePaused = false; return answer(n ? `Cleared ${n} waiting ${n === 1 ? "task" : "tasks"}.` : "Nothing was waiting."); }
   if (QUEUE_GO.test(t) && queuePaused && taskQueue.length) { queuePaused = false; setTimeout(drainQueue, 200); return answer("Going on."); }
+  if (RESUME_RE.test(t) && resumable && Date.now() - resumable.at < 300000) {
+    const r = resumable; resumable = null;
+    const go = `${r.task}\n(You were doing this task when the user took over the mouse, and you paused. Now they say "${t}": carry on from the screen as it is now.${r.done.length ? ` Already done, don't redo:\n${r.done.join("\n")}` : ""})`;
+    await logAction({ task: t, say: "Going on.", stats: "resume after takeover" });
+    setTimeout(() => agent.run(go), 50);
+    return true;
+  }
   if (SCHED_LIST.test(t)) return answer(schedules.length ? `Scheduled${prefs.schedPaused ? " (paused)" : ""}: ${schedules.map(scheduleLine).join("; ")}.` : "Nothing is scheduled.");
   if (SCHED_CANCEL_ALL.test(t)) { const n = schedules.length; schedules = []; saveSchedules(); return answer(n ? `Cancelled ${n === 1 ? "the one schedule" : `all ${n} schedules`}.` : "Nothing was scheduled."); }
   let m;
