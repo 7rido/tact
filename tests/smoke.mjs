@@ -472,6 +472,20 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("  and its step ran", acts.length === a0 + 1, `${acts.length - a0} action(s)`);
     process.exit(0);
   }
+  if (process.env.SCENARIO === "35") {
+    // "Hover over the first video": the planner knows it can hover (mouse_move), and it runs, unasked.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleep2(300);
+    const p0 = prompts.length, a0 = acts.length, c0 = (globalThis.__confirms ?? []).length;
+    globalThis.__sampleTexts = [J({ thought: "hover the first one", risk: "none" }, { do: { action: "mouse_move", element: "e1" } }, { end: true, done: true, say: "The preview is showing." })];
+    await a.run("hover over the first example video"); await sleep2(200);
+    t("the planner is told it can hover", prompts.slice(p0).some((p) => /"action":"mouse_move"/.test(p) && /hover only/.test(p)));
+    const moved = acts.slice(a0).flatMap((x) => x.actions ?? []);
+    t("  a hover step reaches the helper as mouse_move on that element", moved.some((x) => x.action === "mouse_move" && x.element === "e1"), JSON.stringify(moved).slice(0, 120));
+    t("  and asks nothing first", (globalThis.__confirms ?? []).length === c0);
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.
