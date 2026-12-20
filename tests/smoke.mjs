@@ -501,6 +501,23 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     }
     process.exit(0);
   }
+  if (process.env.SCENARIO === "37") {
+    // Finder's Go to Folder box (cmd+shift+g) shows no text the screen lists: a check on it doesn't
+    // cost a new plan; the typing that follows is the check.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleep2(300);
+    const planCalls = () => prompts.filter((p) => !/A Mac agent says/.test(p)).length;
+    const p0 = planCalls(), a0 = acts.length, l0 = (globalThis.__appended ?? []).length;
+    globalThis.__sampleTexts = [J({ thought: "go there", risk: "none" }, { do: { action: "key", text: "cmd+shift+g" }, check: "Go to the folder" },
+      { do: { action: "type", text: "~/Example Folder" } }, { do: { action: "key", text: "Return" } }, { end: true, done: true, say: "Opened Example Folder." })];
+    await a.run("open my example folder in finder"); await sleep2(200);
+    const steps = acts.slice(a0).flatMap((x) => x.actions ?? []).map((x) => x.action + " " + (x.text ?? ""));
+    const replans = (globalThis.__appended ?? []).slice(l0).filter((l) => /replan: after step 1 \(key cmd\+shift\+g\)/.test(l)).length;
+    t("no new plan for the Go to Folder box's check", replans === 0 && planCalls() === p0 + 1, `${planCalls() - p0} plan(s), ${replans} replan(s)`);
+    t("  its three steps ran in order", JSON.stringify(steps.slice(0, 3)) === JSON.stringify(["key cmd+shift+g", "type ~/Example Folder", "key Return"]), JSON.stringify(steps));
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.
