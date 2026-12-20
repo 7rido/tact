@@ -1108,7 +1108,8 @@ const providerNamed = (name) => { const n = String(name ?? "").toLowerCase().rep
 const SECRET_KEY_SRC = ["\\bsk-[A-Za-z0-9_-]*?[A-Za-z0-9]{16}[A-Za-z0-9_-]*", "\\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}", "\\bgh[pousr]_[A-Za-z0-9]{30,}", "\\bgithub_pat_[A-Za-z0-9_]{30,}", "\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b", "\\bxox[abeprs]-(?=[A-Za-z0-9-]*\\d)[A-Za-z0-9-]{10,}", "\\bAIza[A-Za-z0-9_-]{35}"];
 const MASKS = [[/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, "[hidden private key]"], [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g, "[hidden token]"], [new RegExp(SECRET_KEY_SRC.join("|"), "g"), "[hidden key]"]];
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/, PEM_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
-// A card number: 13-19 digits, all together or in groups (first group of 4, one kind of separator),
+// A card number: 13-19 digits, all together or in groups (first group of 4, one kind of separator:
+// a space or two, a no-break or thin space, a dash),
 // starting the way a card network's numbers start, with that network's length, and passing Luhn.
 function cardNumber(digits) {
   const n = digits.length, ok = (re, lens) => re.test(digits) && lens.includes(n), r = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
@@ -1120,12 +1121,13 @@ function cardNumber(digits) {
   return sum % 10 === 0;
 }
 function maskCards(text) {
-  return text.replace(/(?<![\w])\d(?:[ -]?\d)*/g, (run, at, all) => {
-    if (/\d[.,]$/.test(all.slice(Math.max(0, at - 2), at)) || /^[.,]\d/.test(all.slice(at + run.length, at + run.length + 2))) return run; // part of 1,234.56
-    const groups = run.split(/[ -]/), seps = run.match(/[ -]/g) ?? [], out = [];
+  return text.replace(/(?<![\w])\d(?:(?: {1,2}|[\u00a0\u2009\u202f-])?\d)*/g, (run, at, all) => {
+    const groups = run.split(/ {1,2}|[\u00a0\u2009\u202f-]/), seps = run.match(/ {1,2}|[\u00a0\u2009\u202f-]/g) ?? [], out = [];
+    // A group that is part of an amount (12.50, 1,234) is never part of a card number.
+    const from = /\d[.,]$/.test(all.slice(Math.max(0, at - 2), at)) ? 1 : 0, to = /^[.,]\d/.test(all.slice(at + run.length, at + run.length + 2)) ? groups.length - 1 : groups.length;
     for (let i = 0; i < groups.length;) {
       let hit = 0;
-      for (let j = Math.min(groups.length, i + 19); j > i && !hit; j--) {
+      for (let j = Math.min(to, i + 19); i >= from && j > i && !hit; j--) {
         const g = groups.slice(i, j), digits = g.join(""), sp = seps.slice(i, j - 1);
         if (digits.length < 13 || digits.length > 19) continue;
         if (g.length > 1 && (g[0].length !== 4 || g.some((x) => x.length > 6) || new Set(sp).size > 1)) continue;
@@ -1137,8 +1139,10 @@ function maskCards(text) {
     return out.join("");
   });
 }
+// Very long text (a terminal's scrollback) is cut to its first 20,000 characters first: no prompt
+// takes more than a few thousand of them, and masking stays quick.
 function maskSecrets(text) {
-  let s = String(text ?? "");
+  let s = String(text ?? "").slice(0, 20000);
   for (const [re, ph] of MASKS) s = s.replace(re, ph);
   return maskCards(s);
 }
@@ -1154,7 +1158,7 @@ function maskSecretList(list) {
     return maskSecrets(s);
   });
 }
-const maskedNote = (s) => /\[hidden (?:key|token|private key|card number)\]/.test(s) ? `\nSecrets on screen (keys, tokens, card numbers) are shown to you as [hidden ...]: they are there, but hidden from you. Never type a placeholder; if a task needs the real value, copy and paste it on the Mac.` : "";
+const maskedNote = (s) => /\[hidden (?:key|token|private key|card number)\]/.test(s) ? `\nSecrets on screen (keys, tokens, card numbers) are shown to you as [hidden ...]: they are there, but hidden from you. Never type a placeholder or use one in a "check" or "find" (the screen has the real text): click such things by their element id, and if a task needs the real value, copy and paste it on the Mac.` : "";
 const SECRET_RE = new RegExp(`${SECRET_KEY_SRC.join("|")}|\\bsk-[A-Za-z0-9_-]{16,}|(?=.*\\b(?:key|token|secret|password)\\b)(?:^|\\s)[A-Za-z0-9_\\-]{40,}(?:\\s|$)`, "i");
 const KEY_RE = /^(?:please\s+)?(add|set|enter|save|change|update|replace|remove|delete|forget)\s+(?:my\s+|the\s+|an?\s+)?(.+?)\s+(?:api\s+)?key[.!]?$/i;
 const USE_RE = /^(?:please\s+)?(?:use|switch (?:back )?to|plan with|go back to)\s+(.+?)(?:\s+(?:as (?:the |your )?|for (?:the )?)?(?:planner|planning|model|backbone|brain))?[.!]?$/i;

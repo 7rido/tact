@@ -41,6 +41,10 @@ c("Card 1: 4242 4242 4242 4242", "Card 1: " + C);
 c("4242 4242 4242 4242 123", C + " 123");
 c("Total 25 4242 4242 4242 4242", "Total 25 " + C);
 c("CVC 123 · 4000 0566 5566 5556 · Visa debit", "CVC 123 · " + C + " · Visa debit");
+c("Visa 4242 4242 4242 4242 25.00", "Visa " + C + " 25.00");      // next to an amount
+c("12.50 4242 4242 4242 4242", "12.50 " + C);
+c("4242\u00a04242\u00a04242\u00a04242", C);                     // no-break spaces
+c("4242  4242  4242  4242 (read off the pixels)", C + " (read off the pixels)");
 // ordinary text that must stay
 same("4242 4242 4242 4241");                 // fails Luhn
 same("Order 1234 5678 9012 3456");           // starts with 1: no card network
@@ -61,6 +65,8 @@ same("eyJ alone, and a.b.c");
 same("Version 3.14.159 · build 4502 · 2026-12-19 14:05:33");
 same("Hidden files: [hidden key] is a literal here");
 same("");
+{ const big = "lorem 1234 5678 sk-abc eyJ 4242 ".repeat(40000) + "sk-ant-" + "x".repeat(40), t0 = Date.now(), g = maskSecrets(big), ms = Date.now() - t0;
+  const ok = g.length === 20000 && ms < 500; if (!ok) bad++; console.log(ok ? "ok  " : "FAIL", `very long text is cut to 20,000 characters and masked quickly (${ms} ms)`); }
 // a private key across several lines of a list (lines read off the pixels)
 const L = maskSecretList(["Settings", ...pemLines, "Saved", "4242 4242 4242 4242"]);
 const lok = JSON.stringify(L) === JSON.stringify(["Settings", P, P, P, P, "Saved", C]);
