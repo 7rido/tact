@@ -11,7 +11,7 @@ use crate::out::{err, event, ok};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -67,12 +67,45 @@ pub fn start(id: u64, args: Value) {
 /// One agent for every call: ureq keeps finished connections in its pool, so later plans reuse the
 /// connection to the provider instead of a new DNS, TCP and TLS setup each time. Redirects are never
 /// followed. A clone shares the same pool. (ureq only pools a connection whose answer was read to
-/// its end: Claude's stream is; a chat-completions stream left at "[DONE]" closes as before.)
+/// its end: Claude's stream is; a chat-completions stream left at "[DONE]" is finished by `drain`.)
 fn agent() -> ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(180)).build()
     }).clone()
+}
+
+/// After "[DONE]" a chat-completions answer usually has a few bytes left (the end of the body). Reading
+/// them puts the connection back in the agent's pool for the next plan. Hard caps: at most
+/// DRAIN_BYTES are read and the call waits at most DRAIN_WAIT. Past either cap the rest is left
+/// unread and that connection is not reused, as before. ureq can't shorten a read already waiting,
+/// so the reading happens on a side thread: one the call stops waiting for keeps the connection
+/// until the server ends the body or closes it, or the 180 s read timeout. An address whose answer
+/// went past either cap isn't drained again while this helper runs.
+const DRAIN_BYTES: usize = 64 * 1024;
+const DRAIN_WAIT: Duration = Duration::from_millis(300);
+static SLOW_END: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Reads what is left of `rd` within the caps. True when the end was reached (for a ureq answer:
+/// its connection is back in the pool).
+fn drain<R: Read + Send + 'static>(mut rd: R, max_bytes: usize, max_wait: Duration) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t0 = Instant::now();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut left = max_bytes;
+        let ended = loop {
+            if t0.elapsed() > max_wait { break false; }
+            match rd.read(&mut buf) {
+                Ok(0) => break true,
+                Ok(n) if n <= left => left -= n,
+                _ => break false, // over the byte cap, or the answer broke off
+            }
+        };
+        drop(rd); // short of the end, its connection closes here instead of going back to the pool
+        let _ = tx.send(ended);
+    });
+    rx.recv_timeout(max_wait).unwrap_or(false)
 }
 
 fn own_file(p: &str) -> Result<Vec<u8>, String> {
@@ -151,11 +184,13 @@ fn run(rid: &str, args: &Value) -> Result<Value, String> {
     let mut text = String::new();
     let mut first: Option<u128> = None;
     let mut usage = Value::Null;
-    for line in BufReader::new(resp.into_reader()).lines() {
+    let mut rd = BufReader::new(resp.into_reader());
+    let mut done = false;
+    for line in rd.by_ref().lines() {
         if is_cancelled(rid) { return Err("cancelled".into()); }
         let line = line.map_err(|e| format!("the answer broke off: {e}"))?;
         let Some(payload) = line.strip_prefix("data:").map(str::trim) else { continue };
-        if payload == "[DONE]" { break; }
+        if payload == "[DONE]" { done = true; break; }
         let Ok(obj) = serde_json::from_str::<Value>(payload) else { continue };
         if obj["usage"].is_object() { usage = obj["usage"].clone(); }
         let delta = if claude {
@@ -178,7 +213,14 @@ fn run(rid: &str, args: &Value) -> Result<Value, String> {
             event("llm_delta", json!({ "rid": rid, "text": d }));
         }
     }
-    Ok(json!({ "text": text, "ms_first": first, "ms_total": t0.elapsed().as_millis() as u64, "usage": usage, "model": model }))
+    let result = json!({ "text": text, "ms_first": first, "ms_total": t0.elapsed().as_millis() as u64, "usage": usage, "model": model });
+    // Stopped at "[DONE]": finish the body so the connection can be reused (a stream read to its end,
+    // like Claude's, is already back in the pool). Not after a cancel, nor for an address that went past a cap before.
+    let slow = |h: &str| SLOW_END.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(h));
+    if done && !is_cancelled(rid) && !slow(&url) && !drain(rd, DRAIN_BYTES, DRAIN_WAIT) {
+        SLOW_END.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(url);
+    }
+    Ok(result)
 }
 
 /// Does the provider take the saved key, and which models does it list? (GET <base>/models)
@@ -213,5 +255,69 @@ mod tests {
         assert!(endpoint("http://127.0.0.1:8080/v1", "/x").is_ok());
         assert!(endpoint("https://user@evil.com", "/x").is_err());
         assert!(endpoint("ftp://x", "/x").is_err());
+    }
+
+    /// Gives `data`, then waits `stall` before saying the body ended (a server holding the answer open).
+    struct Slow { data: std::io::Cursor<Vec<u8>>, stall: Duration }
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.data.read(buf)?;
+            if n == 0 { std::thread::sleep(self.stall); }
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn drain_caps() {
+        let roomy = Duration::from_secs(5); // a busy test machine may be slow to start the thread
+        assert!(drain(std::io::Cursor::new(b"0\r\n\r\n".to_vec()), DRAIN_BYTES, roomy));
+        assert!(drain(std::io::Cursor::new(vec![b'x'; DRAIN_BYTES]), DRAIN_BYTES, roomy));
+        assert!(!drain(std::io::Cursor::new(vec![b'x'; DRAIN_BYTES + 1]), DRAIN_BYTES, roomy));
+        let t = Instant::now();
+        assert!(!drain(Slow { data: std::io::Cursor::new(b"x".to_vec()), stall: Duration::from_secs(5) }, DRAIN_BYTES, DRAIN_WAIT));
+        assert!(t.elapsed() < Duration::from_secs(2), "draining waited {:?}", t.elapsed());
+    }
+
+    /// A chat-completions stream left at "[DONE]" and drained: later calls reuse the one connection.
+    #[test]
+    fn drained_stream_reuses_connection() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        let conns = Arc::new(AtomicUsize::new(0));
+        let seen = conns.clone();
+        std::thread::spawn(move || for c in listener.incoming().flatten() {
+            seen.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut w = c;
+                loop {
+                    let mut len = 0;
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 { return; }
+                        if h.trim().is_empty() { break; }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") { len = v.trim().parse().unwrap_or(0); }
+                    }
+                    let mut body = vec![0; len];
+                    if r.read_exact(&mut body).is_err() { return; }
+                    let chunk = |s: &str| format!("{:x}\r\n{s}\r\n", s.len());
+                    let out = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                        + &chunk("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+                        + &chunk("data: [DONE]\n\n") + &chunk(": after done\n\n") + "0\r\n\r\n";
+                    if w.write_all(out.as_bytes()).is_err() { return; }
+                }
+            });
+        });
+        for _ in 0..5 {
+            let resp = agent().post(&url).set("Content-Type", "application/json").send_string("{}").unwrap();
+            let mut rd = BufReader::new(resp.into_reader());
+            let done = rd.by_ref().lines().map_while(Result::ok).any(|l| l.trim() == "data: [DONE]");
+            assert!(done);
+            assert!(drain(rd, DRAIN_BYTES, Duration::from_secs(5)));
+        }
+        assert_eq!(conns.load(Ordering::SeqCst), 1);
     }
 }
