@@ -113,6 +113,7 @@ function stPlan(prompt) {
 }
 const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path))) globalThis.__emit = (event, data) => cbs.out?.(JSON.stringify({ event, data }) + "\n"); const p = { stdout: { on: (e, f) => (cbs.out = f) }, stderr: { on() {} }, on(e, f) { if (e === "exit" && !/antdrive-helper/.test(String(path))) setTimeout(() => f(0), 5); }, stdin: { write(line) { const m = JSON.parse(line); sent.push(m.cmd);
   const result = m.cmd === "hello" ? { protocol: 1, version: process.env.HELPER_VERSION || "0.14.0-swift", impl: "swift", permissions: process.env.PERMS === "none" ? { accessibility: false, screen_recording: false, input_monitoring: false, microphone: false, disclaimed: true } : { accessibility: true, screen_recording: true, input_monitoring: true, microphone: true, disclaimed: true }, screen: obs.screen }
+    : m.cmd === "session_state" ? (globalThis.__session ?? { locked: false, on_console: true, display_asleep: false })
     : m.cmd === "observe" ? (observes.push(m.args), process.env.SCENARIO ? scriptedObs(m.args ?? {}) : obs)
     : m.cmd === "key_status" ? { has: { deepseek: globalThis.__key === true, minimax: globalThis.__key === true, anthropic: globalThis.__key === true } }
     : m.cmd === "key_prompt" ? (globalThis.__key = true, (globalThis.__keyPrompts ??= []).push(m.args), { result: "saved", saved: true, host: "api.deepseek.com" })
@@ -579,6 +580,27 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     globalThis.__sampleTexts = [J({ thought: "open it", risk: "none" }, { end: true, done: true, say: "Opened the example notes." }), J({ thought: "open it", risk: "none" }, { end: true, done: true, say: "Opened the example notes." })];
     await hear("Tact, open the example notes.");
     t("'Tact, open …' wakes it, and the rest is the task", started() === n0 + 1 && last() === "open the example notes.", JSON.stringify(last()));
+    process.exit(0);
+  }
+  if (process.env.SCENARIO === "44") {
+    // The microphone is off while the Mac is locked or asleep, and back on (waiting for Hey Tact) after.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const count = (c) => sent.filter((x) => x === c).length, logged = (re) => (globalThis.__appended ?? []).some((l) => re.test(l));
+    await sleep2(500);
+    const on0 = count("stt_start"), off0 = count("stt_stop");
+    t("listening for Hey Tact at start", on0 >= 1);
+    globalThis.__session = { locked: true, on_console: true, display_asleep: false };
+    await sleep2(3600);
+    t("the Mac locked: the microphone goes off", count("stt_stop") === off0 + 1 && logged(/microphone off while the Mac is locked/), `${count("stt_stop") - off0} stop(s)`);
+    await sleep2(3200);
+    t("  and stays off while it stays locked (no start, no second stop)", count("stt_start") === on0 && count("stt_stop") === off0 + 1);
+    globalThis.__session = { locked: false, on_console: true, display_asleep: false };
+    await sleep2(3600);
+    t("unlocked: the microphone is back on, waiting for Hey Tact", count("stt_start") === on0 + 1 && logged(/microphone back on/), `${count("stt_start") - on0} start(s)`);
+    globalThis.__session = { locked: false, on_console: true, display_asleep: true };
+    await sleep2(3600);
+    t("the display asleep counts too", count("stt_stop") === off0 + 2);
     process.exit(0);
   }
   if (process.env.SCENARIO === "26") {
