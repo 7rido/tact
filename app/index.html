@@ -495,7 +495,10 @@ const helper = new Helper();
 try { helper.start(); } catch (e) { ui.status(`Could not start the helper: ${e.message}`); throw e; }
 helper.on("user_takeover", (d) => { logAction({ takeover: d }); agent.stop("You took over, so I stopped."); });
 helper.on("stop_requested", () => { if (demo && !agent.running) finishDemo(); else agent.stop("Stopped (Escape twice)."); });
-helper.on("guard_unavailable", (d) => ui.log(`takeover detection off: ${d.reason}`));
+// Without Input Monitoring the ⚠ line for it already says what is missing: the helper's own reason
+// goes to the log file only. Any other reason gets a sentence (a first start showed the raw code).
+helper.on("guard_unavailable", (d) => d.reason === "input_monitoring_not_granted" ? ui.note(`takeover detection off: ${d.reason}`)
+  : ui.log("Moving the mouse or pressing Escape twice can't stop a task right now: use Stop, or Escape in this window.", `takeover detection off: ${d.reason}`));
 const hello = await withTimeout(helper.call("hello").catch((e) => {
   // Tact can be opened two ways (in the Claude app, or as its own app): one at a time.
   if (e.code === "already_running") { ui.status("Tact is already open on this Mac. Quit the other one first, then open this one again."); helper.quitting = true; throw new Error("already running"); }
