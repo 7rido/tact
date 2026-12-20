@@ -5040,6 +5040,28 @@ if (WAKE() && hello.permissions?.microphone === true && !selfTest.running) {
     })
     .catch((e) => ui.log(`wake phrase: ${e.message}`));
 }
+// The microphone is off while the Mac is locked or its display sleeps (idea from Benson, MIT): nobody
+// is there to talk to Tact, and the room has no reason to be heard. It comes back on, waiting for
+// "Hey Tact", as soon as someone is back. (Checked every 3 s while listening; the helper's session_state.)
+let micOffForLock = false;
+setInterval(async () => {
+  if (!CONVERSATION || agent.running || (!listening && !micOffForLock)) return;
+  const st = await helper.call("session_state").catch(() => null);
+  if (!st) return;
+  const away = st.locked === true || st.display_asleep === true || st.on_console === false;
+  if (away && listening && !micOffForLock) {
+    micOffForLock = true; clearTimeout(heardTimer); heardTimer = null; heardBuf = ""; spec?.ctrl.abort(); spec = null;
+    await helper.call("stt_stop").catch(() => {}); setListening(false); awakeUntil = 0; pushPill();
+    logAction({ ui: "voice: microphone off while the Mac is locked or asleep" });
+  } else if (!away && micOffForLock) {
+    micOffForLock = false;
+    try {
+      const r = await helper.call("stt_start", { continuous: true, locale: prefs.sttLocale || undefined, vocabulary: ["Tact"] });
+      aec = r.aec !== false; setListening(true); awakeUntil = 0; pushPill();
+      logAction({ ui: 'voice: microphone back on, waiting for "Hey Tact"' });
+    } catch (e) { micError(e); }
+  }
+}, 3000);
 desktop.globalShortcut.register(PTT_SHORTCUT, () => { desktop.window.show(); toggleTalk(); }).catch((e) => ui.log(`shortcut: ${e.message}`));
 desktop.globalShortcut.register(STOP_SHORTCUT, () => agent.stop("Stopped.")).catch((e) => ui.log(`shortcut: ${e.message}`));
 
