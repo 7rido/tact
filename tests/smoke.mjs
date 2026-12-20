@@ -599,6 +599,23 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     globalThis.__stepWorked = undefined;
     process.exit(0);
   }
+  if (process.env.SCENARIO === "42") {
+    // "Tact, open …" wakes it like "Hey Tact, …"; a mention ("Tact is a good name") doesn't.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const started = () => (globalThis.__started ?? []).length, last = () => (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    const hear = async (text) => { __emit("stt_utterance", { text }); await sleep2(2300); while (a.running) await sleep2(50); await sleep2(100); };
+    await sleep2(300);
+    let n0 = started();
+    await hear("Tact is a good name for an example app.");
+    t("a mention of the name while waiting doesn't wake it", started() === n0);
+    await hear("That, open the example notes.");
+    t("  nor a word that only sounds like it", started() === n0);
+    globalThis.__sampleTexts = [J({ thought: "open it", risk: "none" }, { end: true, done: true, say: "Opened the example notes." }), J({ thought: "open it", risk: "none" }, { end: true, done: true, say: "Opened the example notes." })];
+    await hear("Tact, open the example notes.");
+    t("'Tact, open …' wakes it, and the rest is the task", started() === n0 + 1 && last() === "open the example notes.", JSON.stringify(last()));
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.
