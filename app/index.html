@@ -4584,6 +4584,10 @@ const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|okay|ok|yo|oi|a)[\\s,.!]+)(?:(?:
 const wakeRest = (m) => (m[1] ?? m[2] ?? "").trim();
 // "Uh, mute." is "mute": sounds and little words at the start are dropped before the voice commands are matched.
 const LEADING_FILLERS = /^(?:(?:uh+|um+|er+|erm|hmm+|so|oh|well|and|yeah|ok|okay|alright|now|just)[\s,.!…]+)+/i;
+// "Tact, open Safari": the name alone, first, then a comma or the start of a request, wakes it too (idea
+// from Benson, MIT). Only the name's own spellings: "duck" or "that" begin too many ordinary sentences.
+// A mention ("Tact is a good name", "the Tact app") doesn't wake it.
+const DIRECT_RE = /^(?:tact|takt|tackt)(?:\s*,\s*|\s+(?=(?:please|can|could|would|will|open|close|quit|click|press|go|show|scroll|make|type|write|find|search|look|play|pause|stop|mute|turn|set|put|move|take|tell|what|what's|whats|where|how|why|who|read|start|send|reply|delete|copy|paste|save|zoom|switch|help|check|run|do|give|bring|let's|lets|undo|summarize|explain)\b))(.+)$/i;
 const LEADING_SOUNDS = /^(?:(?:uh+|um+|er+|erm|hmm+|oh|so|well|and)[\s,.!…]+)+/i; // (keeps "okay", which can start "Okay Tact")
 // Loose ways to say it count too (owner's Mac, 19 Dec: "put yourself on mute" got "I can't mute
 // just myself"). Only phrasings about Tact itself: "can you mute?" is about the Mac's sound.
@@ -4798,7 +4802,8 @@ helper.on("stt_utterance", ({ text }) => {
   if (UNMUTE_RE.test(bare) && !waiting()) { wakeUp(); return; }
   const w = text.replace(LEADING_SOUNDS, "").trim().match(WAKE_RE);
   const lw = w ? null : learnedWake(text);
-  if (w || lw != null) { const rest = w ? wakeRest(w) : lw; wakeUp(!!rest); text = rest; if (!text) return; }
+  const dw = w || lw != null ? null : text.replace(LEADING_SOUNDS, "").trim().match(DIRECT_RE);
+  if (w || lw != null || dw) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw; wakeUp(!!rest); text = rest; if (!text) return; }
   else if (!awake() && /^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) ui.log(`heard "${bare.split(/\s+/).slice(0, 2).join(" ")}" while waiting: not the wake phrase`);
   if (voiceAnswer(text)) { if (WAKE()) awakeUntil = Date.now() + AWAKE_MS; return; }
   if (/^(stop|cancel|hold on|never ?mind|pause)\b[\s.!]*$/i.test(text) || /^stop\b/i.test(text)) {
