@@ -42,7 +42,13 @@ typeset -A limit
 limit=(10 300)
 
 scenarios=("$@")
-(( $#scenarios )) || scenarios=(default 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 41 42 43)
+# Every scenario: the numbers in smoke.mjs and the files in tests/scenarios/ (no list to keep by hand,
+# so pull requests that add a scenario don't all change the same line).
+if (( ! $#scenarios )); then
+  scenarios=(${(f)"$(grep -o 'SCENARIO === "[0-9]*"' tests/smoke.mjs | grep -o '[0-9][0-9]*'; for f in tests/scenarios/*.mjs(N); do print -- ${f:t:r}; done)"})
+  scenarios=(default ${(onu)scenarios} 1 3)   # 1 and 3 use the general path at the end of smoke.mjs, with no block of their own
+  scenarios=(default ${(onu)${scenarios:#default}})
+fi
 bad=0
 for sc in $scenarios; do
   envs=(HELPER_VERSION=$helper_version PREFS=$default_prefs)
