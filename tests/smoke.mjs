@@ -628,6 +628,31 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     t("'Tact, open …' wakes it, and the rest is the task", started() === n0 + 1 && last() === "open the example notes.", JSON.stringify(last()));
     process.exit(0);
   }
+  if (process.env.SCENARIO === "43") {
+    // Taking over the mouse pauses a task; "continue" carries it on from the screen as it is.
+    const t = (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : "");
+    const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+    const last = () => (globalThis.__started ?? []).slice(-1)[0] ?? "";
+    await sleep2(300);
+    const slow = () => J({ thought: "click then wait", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { do: { action: "wait_for", text: "Something that never shows", timeout: 3 } }, { end: true, done: true, say: "Done." });
+    nActs = 0; globalThis.__sampleTexts = [slow()];
+    const run = a.run("fill in the example form for me"); await sleep2(700);
+    __emit("user_takeover", { reason: "mouse" }); await run; await sleep2(200);
+    t("taking over pauses the task and says how to go on", /^You took over, so I paused\. Say continue/.test(a.lastSay ?? ""), a.lastSay);
+    globalThis.__sampleTexts = [J({ thought: "carry on", risk: "none" }, { end: true, done: true, say: "Finished the example form." })];
+    await a.run("Okay, continue."); await sleep2(300); while (a.running) await sleep2(50); await sleep2(100);
+    t("  'continue' carries the same task on, from the screen as it is", /^fill in the example form for me\n\(You were doing this task when the user took over the mouse/.test(last()), JSON.stringify(last()).slice(0, 110));
+    t("  and says what was already done", /Already done, don't redo:\n- left_click/.test(last()), JSON.stringify(last()).slice(110, 240));
+    nActs = 0; globalThis.__sampleTexts = [slow()];
+    const run2 = a.run("sort the example files"); await sleep2(700);
+    __emit("user_takeover", { reason: "mouse" }); await run2; await sleep2(200);
+    globalThis.__sampleTexts = [J({ thought: "other", risk: "none" }, { end: true, done: true, say: "Opened the notes." }), J({ thought: "other", risk: "none" }, { end: true, done: true, say: "Opened the notes." })];
+    await a.run("open the example notes"); await sleep2(200);
+    globalThis.__sampleTexts = [J({ thought: "?", risk: "none" }, { end: true, done: true, say: "Continue what?" }), J({ thought: "?", risk: "none" }, { end: true, done: true, say: "Continue what?" })];
+    await a.run("continue"); await sleep2(200);
+    t("a new task in between drops the paused one: 'continue' is just words again", last() === "continue", JSON.stringify(last()));
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "26") {
     // What a click asks first. Reply opens a draft only in mail; a long ROW name counts by its first
     // words, a button's by all of them.
