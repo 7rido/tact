@@ -154,6 +154,18 @@ process.on("unhandledRejection", (e) => { console.log("UNHANDLED", e?.stack?.spl
 const t = setTimeout(() => { console.log("TIMEOUT: start-up did not finish; helper commands sent:", sent.join(",")); process.exit(2); }, 25000);
 try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.10:", __done.HELPER_10, "· switches on:", __done.labsOn.join(", ") || "none", "· look args:", JSON.stringify(__done.observeArgs)); 
   const a = __done.agent; console.log("commands sent to the helper:", [...new Set(sent)].join(", "));
+  // A scenario can also live in its own file, tests/scenarios/<number>.mjs, exporting
+  // `default async (ctx) => {…}`: new scenarios go there, so pull requests that add one don't all edit
+  // the same lines here. ctx gives what the scenarios below use; nActs is read and set through it.
+  const scenarioFile = process.env.SCENARIO ? new URL(`./scenarios/${process.env.SCENARIO}.mjs`, import.meta.url) : null;
+  if (scenarioFile && fs.existsSync(scenarioFile)) {
+    const ctx = { a, sent, acts, observes, prompts, J, E, filler, el, emit: (event, data) => __emit(event, data),
+      t: (name, ok, extra = "") => console.log(ok ? "ok  " : "FAIL", name, extra ? "| " + extra : ""),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      get nActs() { return nActs; }, set nActs(v) { nActs = v; } };
+    await (await import(scenarioFile.href)).default(ctx);
+    process.exit(0);
+  }
   if (process.env.SCENARIO === "12") {
     // Sizes by asking, and file steps.
     const P = __done.prefs, real = () => prompts.filter((p) => !/A Mac agent says/.test(p)), logged = () => [...[...(globalThis.__files ?? new Map()).entries()].filter(([k]) => /journal|macros|prefs/.test(k)).map(([, v]) => String(v)), ...(globalThis.__appended ?? [])].join("\n");
