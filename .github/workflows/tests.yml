@@ -44,6 +44,9 @@ jobs:
         run: |
           swift --version
           swift build -c release
+      - name: A test copy never touches the Keychain (stand-in home, Keychain blocked)
+        shell: bash
+        run: python3 tests/keys_standin.py antdrive-helper-swift/.build/release/antdrive-helper
       - name: Put Tact.app together (ad-hoc signed, not installed)
         working-directory: antdrive-helper-swift
         shell: bash

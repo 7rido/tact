@@ -1,0 +1,5 @@
+(version 1)
+; Blocks the login Keychain for a test run (sandbox-exec -f tests/nokeychain.sb ...): a test copy of
+; Tact must never read, write or even look up this Mac's real keys.
+(allow default)
+(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.securityd"))

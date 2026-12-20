@@ -205,7 +205,7 @@ func handle(_ line: String) {
                 guard let p = it["provider"] as? String, let h = hostOf(it) else { continue }
                 out[p] = Keys.has(p, h)
             }
-            Out.ok(id: id, ["has": out])
+            Out.ok(id: id, ["has": out, "store": Keys.standIn ? "memory" : "keychain"])
         case "key_selftest":
             // Can this helper write to and read from the Keychain? A throwaway entry, never a real key.
             // {mode: "write"} leaves it there and {mode: "read"} reads it back without letting macOS
