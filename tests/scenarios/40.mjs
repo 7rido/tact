@@ -28,4 +28,12 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
   t("the step check (stepWorked) prompt was sent, masked", !!worked && worked.includes("[hidden key]") && worked.includes("Order 1234 5678 9012 3456"), worked ? "" : "no stepWorked prompt");
   t("the done check (verifyDone) prompt was sent, masked", !!verify && verify.includes("[hidden card number]") && verify.includes("[hidden key]"), verify ? "" : "no verifyDone prompt");
   const steps = acts.slice(a0).flatMap((x) => x.actions ?? []).map((x) => x.element);
-  t("the page still sees the real text: the check on the real card number passed, and its steps ran", JSON.stringify(steps) === JSON.stringify(["e1", "e2", "e1"]) && !(globalThis.__appended ?? []).some((l) => /expected "4242/.test(l)), JSON.stringify(steps));};
+  t("the page still sees the real text: the check on the real card number passed, and its steps ran", JSON.stringify(steps) === JSON.stringify(["e1", "e2", "e1"]) && !(globalThis.__appended ?? []).some((l) => /expected "4242/.test(l)), JSON.stringify(steps));  // "What is this?" with the pointer on the button whose label holds a token: the pointer line is masked too.
+  globalThis.__pointer = { x: 25, y: 26 }; // (50, 52) in screen points: on e4
+  globalThis.__sampleTexts = [J({ thought: "say what it is", risk: "none" }, { end: true, done: true, say: "A button to revoke a key." })];
+  const p1 = prompts.length;
+  await a.run("what is this?"); await sleep(100); while (a.running) await sleep(50);
+  const line = (prompts.slice(p1).map((p) => p.match(/\n(When the task was given, the mouse pointer[^\n]*)/)?.[1]).find(Boolean)) ?? "";
+  t("the line about what is under the pointer is masked too", /on e4 Button "Revoke \[hidden key\]"/.test(line) && !secrets.some((x) => prompts.slice(p1).some((p) => p.includes(x))), line.slice(0, 120));
+  globalThis.__pointer = null;
+};
