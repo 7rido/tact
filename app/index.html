@@ -4901,15 +4901,56 @@ const NOT_HEARD = "Didn't catch that. Say it again?";
 // it count when a request follows; a few more count only said alone, where a mistake costs little.
 const WAKE_NAMES = "tact|tacked|tack|tak|tackt|takt|tacit|tagged|taxed|tax|tactic|tucked|tuck|duck|ducked|dact|tech|deck|tact's|doug|dug|dag|dog|tag|dock|duct";
 const WAKE_ALONE = "that|tat|tap|dad|dak|tight|text|top|touched|tough|doc|dot";
-const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|okay|ok|yo|oi|a)[\\s,.!]+)(?:(?:${WAKE_NAMES})\\b[\\s,.!?…:;-]*(.*)|(?:${WAKE_ALONE})[\\s,.!?…]*()$)`, "i");
-const wakeRest = (m) => (m[1] ?? m[2] ?? "").trim();
+// The words that start a request to it ("open …", "can you …"): after the name said alone ("Tact, open …")
+// and after a sound-alike that followed "a" or "okay" (below).
+const REQUEST_WORDS = "please|can|could|would|will|open|close|quit|click|press|go|show|scroll|make|type|write|find|search|look|play|pause|stop|mute|turn|set|put|move|take|tell|what|what's|whats|where|how|why|who|read|start|send|reply|delete|copy|paste|save|zoom|switch|help|check|run|do|give|bring|let's|lets|undo|summarize|explain";
+// "A" and "okay" begin ordinary sentences, and the sound-alikes are ordinary words ("a dog ran across
+// the road", "okay, tech support said to restart it", "a tax refund is coming"). After those two, a
+// sound-alike wakes Tact only said alone or followed by a request ("Okay, duck, open Safari"; "can",
+// "will" … only as "can you …": "a dog can run" is not one). Only the name's own spellings wake it
+// whatever follows. After "hey" or "hi" nothing changes ("Hey, Doug.", "Hey duck open the notes app").
+const WAKE_STRONG = "tact|tacked|tackt|takt|tact's";
+const WAKE_SOFT = WAKE_NAMES.split("|").filter((n) => !WAKE_STRONG.split("|").includes(n)).join("|");
+const SOFT_REQUEST = `(?:(?:can|could|would|will)\\s+you\\b|(?!(?:can|could|would|will)\\b)(?:${REQUEST_WORDS})(?![\\w'-]))`;
+const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|yo|oi)[\\s,.!]+(?:(?:${WAKE_NAMES})\\b[\\s,.!?…:;-]*(.*)|(?:${WAKE_ALONE})[\\s,.!?…]*()$)` +
+  `|(?:okay|ok|a)[\\s,.!]+(?:(?:${WAKE_STRONG})\\b[\\s,.!?…:;-]*(.*)|(?:${WAKE_SOFT})(?:[\\s,.!?…]*()$|\\b[\\s,.!?…:;-]*(${SOFT_REQUEST}.*))|(?:${WAKE_ALONE})[\\s,.!?…]*()$))`, "i");
+const wakeRest = (m) => (m.slice(1).find((x) => x != null) ?? "").trim();
 // "Uh, mute." is "mute": sounds and little words at the start are dropped before the voice commands are matched.
 const LEADING_FILLERS = /^(?:(?:uh+|um+|er+|erm|hmm+|so|oh|well|and|yeah|ok|okay|alright|now|just)[\s,.!…]+)+/i;
 // "Tact, open Safari": the name alone, first, then a comma or the start of a request, wakes it too (idea
 // from Benson, MIT). Only the name's own spellings: "duck" or "that" begin too many ordinary sentences.
 // A mention ("Tact is a good name", "the Tact app") doesn't wake it.
-const DIRECT_RE = /^(?:tact|takt|tackt)(?:\s*,\s*|\s+(?=(?:please|can|could|would|will|open|close|quit|click|press|go|show|scroll|make|type|write|find|search|look|play|pause|stop|mute|turn|set|put|move|take|tell|what|what's|whats|where|how|why|who|read|start|send|reply|delete|copy|paste|save|zoom|switch|help|check|run|do|give|bring|let's|lets|undo|summarize|explain)\b))(.+)$/i;
+const DIRECT_RE = new RegExp(`^(?:tact|takt|tackt)(?:\\s*,\\s*|\\s+(?=(?:${REQUEST_WORDS})\\b))(.+)$`, "i");
 const LEADING_SOUNDS = /^(?:(?:uh+|um+|er+|erm|hmm+|oh|so|well|and)[\s,.!…]+)+/i; // (keeps "okay", which can start "Okay Tact")
+// "Sorry. Hey Tact, open Safari.", "Okay so hey Tact open Safari": the wake phrase after a sentence
+// that came before it, or after "okay so". There only the name's own spellings (or a wake this Mac
+// learned) count, so the sound-alikes stay strict. What came before it is dropped, as ever (only
+// while waiting for "Hey Tact": awake, the whole sentence goes on as before).
+const WAKE_LATE_RE = /^(?:(?:hey|hi|hello|okay|ok|yo|oi|a)[\s,.!]+)(?:tact|takt|tackt)\b[\s,.!?…:;-]*(.*)$/i;
+function lateWake(text) {
+  const t = String(text ?? "").trim();
+  const tails = [t.replace(LEADING_FILLERS, "")];
+  for (const m of t.matchAll(/[.!?;]+\s+/g)) tails.push(t.slice(m.index + m[0].length));
+  for (const x of tails) for (const y of [x.replace(LEADING_SOUNDS, "").trim(), x.replace(LEADING_FILLERS, "").trim()]) {
+    if (!y) continue;
+    const m = y.match(WAKE_LATE_RE); if (m) return m[1].trim();
+    const l = learnedWake(y); if (l != null) return l;
+  }
+  return null;
+}
+// "Stop", said as the whole thing: "Stop.", "Okay, stop.", "Please stop.", "No, stop!", "Wait.", "Stop it
+// now, Tact." When nothing runs, "stop the music" or "stop sharing" is a task. While a task runs, a
+// sentence that starts with a strong word (stop, cancel, abort, halt) stops it too: "stop typing",
+// "stop, that's the wrong window", even before the sentence ends (stopHeard). Never "don't stop",
+// "click the stop button" or "stop button" (what to click: a correction). "Wait", "hold on", "pause"
+// and "never mind" stop only said alone: with more words they begin corrections ("wait, the blue one").
+const STOP_LEAD = "(?:(?:okay|ok|no|nope|please|uh+|um+|er+|erm|hmm+|oh|so|well|and|yeah|alright|hey|tact|now|just)[\\s,.!…]+)*(?:please\\s+)?";
+const STOP_TAIL = "(?:[\\s,.!…]+(?:now|please|it|tact|right now|a (?:second|sec|minute|moment)))*[\\s.!?…]*$";
+const STOP_ANY = "stop|cancel|abort|halt|pause|wait|hold on|never ?mind";
+const STOP_RE = new RegExp(`^${STOP_LEAD}(?:${STOP_ANY})(?:[\\s,.!…]+(?:${STOP_ANY}))*${STOP_TAIL}`, "i");
+const STOP_START_RE = new RegExp(`^${STOP_LEAD}(?:stop|cancel|abort|halt)\\b(?!-)(?![\\s,.!…]+(?:button|sign|icon|key|watch|symbol|bar|light)s?\\b)`, "i");
+// running: a task runs, so a sentence starting with a strong word counts too.
+const isStop = (t, running = false) => { const x = String(t ?? "").trim(); return STOP_RE.test(x) || (running && STOP_START_RE.test(x)); };
 // Loose ways to say it count too (owner's Mac, 19 Dec: "put yourself on mute" got "I can't mute
 // just myself"). Only phrasings about Tact itself: "can you mute?" is about the Mac's sound.
 const MUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*|(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:just\s+)?(?:mute yourself|(?:put|set) yourself (?:on|to) mute|go on mute|go quiet|stay quiet|keep quiet|be quiet|stop listening(?: to me)?|turn yourself off|switch yourself off|turn (?:off )?your (?:mic|microphone)(?: off)?|turn off your (?:mic|microphone))(?:[\s,]+(?:please|now|for now|for a (?:bit|while|minute)|tact))*[\s.!?]*)$/i;
@@ -5014,10 +5055,28 @@ function partialAnswer(text) {
   partialAnswered = true; partialAnsweredAt = Date.now();
   voiceAnswer(text);
 }
+// While a task runs, words heard so far that start with "stop" (or "okay, stop", "cancel") stop it
+// without waiting for the end of the sentence: 0.4 s after they are first heard, the time for a
+// "button" that would make it something to click. More words after the stop word ("stop typing")
+// keep it armed. Once: the sentence's end then only clears what was heard.
+let stopHeardAt = 0, stopSoon = null;
+function stopHeard(text) {
+  const t = String(text ?? "").replace(LEADING_SOUNDS, "").trim(), w = t.match(WAKE_RE);
+  if (!agent.running || echoesLastReply(text) || !STOP_START_RE.test(w ? wakeRest(w) : t)) { clearTimeout(stopSoon); stopSoon = null; return false; }
+  if (stopSoon) return true; // armed already: "stop" became "stop typing"
+  stopSoon = setTimeout(() => {
+    stopSoon = null;
+    if (!agent.running) return;
+    clearTimeout(heardTimer); heardTimer = null; heardBuf = ""; $("cmd").value = ""; spec?.ctrl.abort(); spec = null;
+    stopHeardAt = Date.now(); agent.stop("Stopped: you said stop.");
+  }, 400);
+  return true;
+}
 helper.on("stt_partial", ({ text }) => {
   if (!listening) return;
   if (wakeTraining) return;
   if (waiting()) { partialAnswer(text ?? ""); return; }
+  if (stopHeard(text)) return;
   const w = String(text ?? "").match(WAKE_RE), lw = w ? null : learnedWake(text);
   if (!awake() && !w && lw == null) return; // waiting for "Hey Tact": nothing is shown, planned or sent anywhere
   const shown = w ? wakeRest(w) : lw ?? text;
@@ -5107,9 +5166,12 @@ helper.on("stt_level", ({ rms }) => {
 // People pause mid-sentence ("open the apps … folder"). The helper reports a sentence after 600 ms
 // of quiet; here pieces are collected until the user has really finished: 0.9 s after a piece
 // that ends like a sentence, 1.6 s after one that doesn't, and any new speech extends the wait.
-// "Stop" acts at once; fillers alone ("um", "yeah") are dropped.
+// "Stop" acts at once; fillers alone ("um", "yeah") are dropped, except as the answer to Tact's open
+// question: after "Shall I open it?", "Yes." or "Okay." is the answer (and "No." always got through).
 let heardBuf = "", heardTimer = null;
 const FILLER = /^(um+|uh+|erm*|hmm+|yeah|yes|yep|okay|ok|so|and|or|like|well|right)[\s.,!?…]*$/i;
+const SHORT_ANSWER = /^(?:(?:yes|yeah|yep|okay|ok|right|sure)[\s.,!?…]*)+(?:please[\s.,!?…]*)?$/i;
+const answersQuestion = (text) => !agent.running && !!pendingQuestion && Date.now() - pendingQuestion.at <= 120000 && SHORT_ANSWER.test(text);
 const ENDS_SENTENCE = /[.!?]["')\]]?\s*$/;
 // How long to wait, after the helper's own pause, before acting on what was heard (idea from Benson,
 // MIT): a command Tact runs at once (a scroll, a remembered task) 0.25 s; words that clearly carry on
@@ -5125,6 +5187,7 @@ helper.on("stt_utterance", ({ text }) => {
   text = (text || "").trim().replace(/^[,.…\s]+/, "");
   if (!text || !listening) return; // (a sentence finished just as the microphone was closed)
   if (wakeTraining) { wakeSample(text); return; }
+  clearTimeout(stopSoon); stopSoon = null; // (the whole sentence decides now)
   // The end of a sentence whose "do it" / "cancel" already answered (partialAnswer): not a task.
   if (partialAnswered) { partialAnswered = false; if (Date.now() - partialAnsweredAt < 8000) { ui.log(`(already answered: ${text})`); return; } }
   // "Mute" first: it works awake or not, and is never a task.
@@ -5134,11 +5197,15 @@ helper.on("stt_utterance", ({ text }) => {
   const w = text.replace(LEADING_SOUNDS, "").trim().match(WAKE_RE);
   const lw = w ? null : learnedWake(text);
   const dw = w || lw != null ? null : text.replace(LEADING_SOUNDS, "").trim().match(DIRECT_RE);
-  if (w || lw != null || dw) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw; wakeUp(!!rest); text = rest; if (!text) return; }
+  const late = w || lw != null || dw || awake() ? null : lateWake(text); // (awake: the whole sentence is the task, as before)
+  if (w || lw != null || dw || late != null) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw ?? late; wakeUp(!!rest); text = rest; if (!text) return; }
   else if (!awake() && /^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) ui.log(`heard "${bare.split(/\s+/).slice(0, 2).join(" ")}" while waiting: not the wake phrase`);
   if (voiceAnswer(text)) { if (WAKE()) awakeUntil = Date.now() + AWAKE_MS; return; }
-  if (/^(stop|cancel|hold on|never ?mind|pause)\b[\s.!]*$/i.test(text) || /^stop\b/i.test(text)) {
-    clearTimeout(heardTimer); heardBuf = ""; $("cmd").value = ""; agent.stop("Stopped: you said stop."); return;
+  const stoppedSoon = Date.now() - stopHeardAt < 8000; // (the sentence's start already stopped the task: stopHeard)
+  if (isStop(text, agent.running || stoppedSoon)) {
+    clearTimeout(stopSoon); stopSoon = null; clearTimeout(heardTimer); heardBuf = ""; $("cmd").value = "";
+    if (agent.running || !stoppedSoon) agent.stop("Stopped: you said stop.");
+    stopHeardAt = 0; return;
   }
   if (!awake()) { // waiting for "Hey Tact": dropped here, on this Mac (only that something was heard is logged)
     if (!/^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) logAction({ ui: `heard ${text.split(/\s+/).length} word(s) while waiting: not the wake phrase` });
@@ -5199,7 +5266,7 @@ function scheduleHeard(ms) {
     heardTimer = null;
     const text = heardBuf.trim(); heardBuf = ""; $("cmd").value = ""; pillLive = ""; // taken: the live line starts empty for the next thing said
     const woke = heardWoke || !WAKE(); heardWoke = false;
-    if (!text || FILLER.test(text) || text.split(/\s+/).filter((w) => !FILLER.test(w)).length === 0) return;
+    if (!text || ((FILLER.test(text) || text.split(/\s+/).filter((w) => !FILLER.test(w)).length === 0) && !answersQuestion(text))) return;
     if (echoesLastReply(text)) { ui.log(`ignored (my own reply): ${text}`); return; }
     ui.log(`heard: ${text}`);
     caption(text, "you");
