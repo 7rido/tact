@@ -25,7 +25,9 @@ export default async (ctx) => {
   const prefs = globalThis.__done.prefs, review0 = prefs.review;
   prefs.review = "countdown"; // the setting that lets some steps go on their own after 5 s: never these
   let r = await run("list the files", { action: "type", text: "ls\n" }, { risk: "other" });
-  t("Terminal: type \"ls\\n\" asks first, by its command", r.asked.length === 1 && /^run a command in Terminal: "ls"/.test(r.asked[0]) && !r.countdown && !r.did, show(r));
+  // (the ask shows the command; the log's copy has what was typed blanked)
+  const shownAsk = String(document.getElementById("confirm-text").textContent ?? "");
+  t("Terminal: type \"ls\\n\" asks first, by its command", r.asked.length === 1 && /^run a command in Terminal: "\[typed\]"/.test(r.asked[0]) && /run a command in Terminal: "ls"/.test(shownAsk) && !r.countdown && !r.did, show(r) + " | shown: " + shownAsk);
   r = await run("type ls", { action: "type", text: "ls" });
   t("  type \"ls\" with no line break doesn't ask", r.asked.length === 0 && r.did, show(r));
   r = await run("press return", { action: "key", text: "Return" });
