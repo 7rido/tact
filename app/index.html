@@ -3070,6 +3070,48 @@ const pillFx = (fx) => { if (HELPER_16 && NATIVE_PILL) helper.call("pill", { fx 
 // it covers it; the helper answers once it has, so the click can't land on it. When the task ends it
 // goes back where the user put it (after any marks left on screen have gone).
 let pillAside = false, pillHomeTimer = null;
+// Tact's own button, in plain words (Mac helper 0.17+): "move your button to the top right", "put the bubble
+// in the middle of the other screen", "get out of the way", "make your button bigger", "hide your button",
+// "show your button", "reset your button". No model: the button is Tact's own, and nothing here acts on an app.
+// "your button" / "Tact's button", or a word only Tact's own can mean ("the bubble", "the floating button"):
+// "move the button to the left" in a design app is about that app's button, and goes to the planner.
+const BTN_WORD = String.raw`(?:(?:your|tact'?s)\s+(?:floating\s+|little\s+)?(?:button|bubble|pill|orb|dot)|(?:the\s+|that\s+)?(?:floating\s+button|bubble|pill|orb))`;
+const BTN_MOVE_RE = new RegExp(String.raw`^(?:please\s+)?(?:can you\s+|could you\s+)?(?:move|put|place|take|send|drag|bring|shift|stick|park)\s+(?:yourself|${BTN_WORD})\s*(.*?)[.!?]*$`, "i");
+const BTN_AWAY_RE = new RegExp(String.raw`^(?:please\s+)?(?:(?:get|move|go)\s+(?:${BTN_WORD}\s+)?(?:out of (?:the|my) way|away|aside)|(?:move|get)\s+${BTN_WORD}\s+out of (?:the|my) way)[.!?]*$`, "i");
+const BTN_SIZE_RE = new RegExp(String.raw`^(?:please\s+)?(?:make\s+)?${BTN_WORD}\s+(?:a\s+(?:bit|little|lot)\s+)?(bigger|larger|huge|smaller|tiny|small|normal(?: size)?|regular(?: size)?)[.!?]*$`, "i");
+const BTN_HIDE_RE = new RegExp(String.raw`^(?:please\s+)?(?:hide|minimi[sz]e|tuck away)\s+${BTN_WORD}[.!?]*$`, "i");
+const BTN_SHOW_RE = new RegExp(String.raw`^(?:please\s+)?(?:show|unhide|bring back)\s+${BTN_WORD}(?:\s+back)?[.!?]*$`, "i");
+const BTN_RESET_RE = new RegExp(String.raw`^(?:please\s+)?(?:reset\s+${BTN_WORD}|put\s+${BTN_WORD}\s+back(?:\s+where it was)?)[.!?]*$`, "i");
+function buttonCommand(text) {
+  if (!PILL_17) return null;
+  const t = String(text ?? "").trim().replace(/^(?:hey\s+)?tact[,\s]+/i, "");
+  let m;
+  if (BTN_RESET_RE.test(t)) return { args: { reset: true }, say: "Back to where it started." };
+  if (BTN_AWAY_RE.test(t)) return { args: { place: "away" }, say: "Out of your way." };
+  if (BTN_HIDE_RE.test(t)) return { hide: true, say: "Hidden: it comes back while I work or ask. Say show your button to bring it back." };
+  if (BTN_SHOW_RE.test(t)) return { show: true, say: "Here it is." };
+  if ((m = t.match(BTN_SIZE_RE))) {
+    const w = m[1].toLowerCase(), now = prefs.pillScale ?? 1, lot = /\blot\b/i.test(t), bit = /\b(?:bit|little)\b/i.test(t);
+    const f = lot ? 1.5 : bit ? 1.1 : 1.25;
+    const to = /normal|regular/.test(w) ? 1 : /huge/.test(w) ? 2.5 : /tiny/.test(w) ? 0.75 : /bigger|larger/.test(w) ? now * f : now / f;
+    return { args: { user_scale: Math.min(2.5, Math.max(0.75, Math.round(to * 20) / 20)) }, say: /normal|regular/.test(w) ? "Normal size." : /bigger|larger|huge/.test(w) ? "Bigger." : "Smaller." };
+  }
+  if ((m = t.match(BTN_MOVE_RE))) {
+    const where = m[1].toLowerCase();
+    if (/out of (?:the|my) way|\baway\b|\baside\b/.test(where)) return { args: { place: "away" }, say: "Out of your way." };
+    const display = /\b(?:other|next|second|another|external)\s+(?:screen|display|monitor)\b/.test(where) ? "next" : /\b(?:main|first|built-?in|laptop)\s+(?:screen|display|monitor)\b/.test(where) ? "main" : undefined;
+    const spot = [/\b(?:top|upper|up)\b/.test(where) && "top", /\b(?:bottom|lower|down)\b/.test(where) && "bottom", /\bleft\b/.test(where) && "left", /\bright\b/.test(where) && "right",
+      /\b(?:middle|center|centre)\b/.test(where) && "middle"].filter(Boolean).join(" ");
+    if (!spot && !display) return null; // ("move the button over here": a place Tact can't read from words)
+    return { args: { place: spot, ...(display ? { display } : {}) }, say: "Moved." };
+  }
+  return null;
+}
+async function doButtonCommand(c) {
+  if (c.hide || c.show) { prefs.pillHidden = !!c.hide; savePrefs(); pushPill(); }
+  else await helper.call("pill", c.args).catch(() => {});
+  await logAction({ ui: `button: ${c.hide ? "hide" : c.show ? "show" : JSON.stringify(c.args)}` });
+}
 async function pillAvoid(frames) {
   if (!PILL_17) return;
   const fs = (frames ?? []).filter((f) => Array.isArray(f) && (f.length === 4 || f.length === 2) && f.every((v) => Number.isFinite(Number(v)))).map((f) => f.map((v) => Math.round(Number(v))));
@@ -3323,6 +3365,8 @@ const agent = {
   // (Every way out of here lets go of hands held while the user talked: see holdHands.)
   correct(text) {
     if (!this.running) { releaseHands("not running"); return this.run(text); }
+    const bc = !this.fromAgent && buttonCommand(text);
+    if (bc) { releaseHands("carry on"); doButtonCommand(bc); return; } // ("get out of the way" during a task: the task goes on)
     try { this.correctInner(text); } finally { releaseHands(this.inbox.length ? "you corrected it" : "carry on"); }
   },
   correctInner(text) {
@@ -3669,6 +3713,8 @@ const agent = {
     }
     if (!this.running && UNDO_RE.test(task.trim())) { undoLast(); return; }
     // "fastest mode", "go faster" / "normal speed", "slow down": instant, no model.
+    const bc = !this.fromAgent && buttonCommand(task);
+    if (bc) { await doButtonCommand(bc); this.lastSay = bc.say; tell(bc.say); return; }
     const sp = !this.running && !this.fromAgent && task.trim().match(SPEED_RE);
     if (sp) { setSpeed(sp[1] ? "default" : "fastest"); this.lastSay = FAST() ? "Fastest speed on." : "Normal speed."; tell(this.lastSay); await logAction({ task, say: this.lastSay, stats: "speed" }); return; }
     if (!this.running && !this.fromAgent && CONVO_NEW.test(task.trim())) { convo.length = 0; pendingQuestion = null; this.lastSay = "Okay, starting fresh."; tell(this.lastSay); return; }
