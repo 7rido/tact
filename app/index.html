@@ -1485,6 +1485,24 @@ async function stepWorked(step, check, obs, signal) {
 // "a little more" / "more" scrolls on the same way.
 let lastTactic = null; // { actions, scroll }
 const REPEATABLE = (a) => a.action === "scroll" || (a.action === "key" && (NAV_KEY.test(a.text ?? "") || /^cmd\+\[$/.test(a.text ?? "")));
+// Everyday keys that change nothing for good, run at once (idea from the owner's other build).
+// Not cut or paste (they move text into a field or a chat: the planner, which asks first), not "redo"
+// (it also means "do the task again") and not a bare "forward" (in Mail that forwards a message).
+// [whole sentence, key, "browser": only in a browser (in Mail cmd+r replies) | "mac": not on Windows
+// (cmd+m is pressed as Ctrl+M there: Return in a console) | "again": "zoom in. zoom in." presses it twice]
+const QUICK_KEYS = [
+  [/^(?:reload|refresh)(?:\s+(?:the|this)\s+(?:page|tab))?$/i, "cmd+r", "browser"],
+  [/^go forward$/i, "cmd+]", "browser"],
+  [/^next tab$/i, "ctrl+tab", "again"],
+  [/^previous tab$/i, "ctrl+shift+tab", "again"],
+  [/^select (?:all|everything)$/i, "cmd+a"],
+  [/^copy(?:\s+(?:this|that|it|the selection))?$/i, "cmd+c"],
+  [/^zoom in$/i, "cmd+=", "again"],
+  [/^zoom out$/i, "cmd+-", "again"],
+  [/^(?:reset (?:the\s+)?zoom|actual size)$/i, "cmd+0"],
+  [/^minimi[sz]e(?:\s+(?:the|this)\s+window)?$/i, "cmd+m", "mac"],
+  [/^(?:(?:press|hit)\s+)?(?:escape|esc)$/i, "Escape"],
+];
 function tactic(task, obs) {
   // "Okay, let's scroll down." is "scroll down": lead-in words are dropped first.
   let t = task.trim().replace(/[.!]+$/, "").replace(/^(?:(?:ok(?:ay)?|so|yeah|yes|now|and|um+|uh+|well|alright|please|then|that|just|hey)[,\s]+|let'?s\s+|can you\s+|could you\s+)+/i, "").trim();
@@ -1503,6 +1521,9 @@ function tactic(task, obs) {
   // Only plain one-part commands. "open X and search for Y" is a plan, not an app name.
   if (/\b(and|then|search|find|type|write|for|to me|with)\b|,|;/i.test(t.replace(/^(switch to|go to)\s+/i, ""))) return null;
   let m;
+  // (before named controls: "select all" is the key, not a checkbox whose name has "all" in it)
+  const quick = QUICK_KEYS.find(([re, , only]) => re.test(t) && (only !== "browser" || BROWSER_APP.test(obs?.app?.name ?? "")) && (only !== "mac" || hello?.os !== "windows"));
+  if (quick) return { say: "", actions: Array.from({ length: quick[2] === "again" ? Math.min(repeat, 5) : 1 }, () => ({ action: "key", text: quick[1] })) };
   // Named controls on screen, no model: a slider or stepper to a value, a checkbox on or off, a tab.
   // Only when exactly one control fits; anything risky-sounding goes to the planner.
   if (obs) {
