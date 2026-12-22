@@ -3264,6 +3264,19 @@ const agent = {
     }
     return r;
   },
+  // After a sentence taken early (heardFast), a step that isn't harmless waits until the old waits would
+  // have ended. If the user went on talking, it isn't done: the plan is made again with their words.
+  async heardHold(a) {
+    const h = heardFast;
+    while ((now() < h.until || (h.noiseAt && now() < h.noiseAt + NOISE_WAIT_MS)) && !h.resumed && !this.ctrl.signal.aborted) await sleep(40);
+    if (!h.resumed) { if (heardFast === h) heardFast = null; return null; }
+    const t0 = now();
+    while (!this.inbox.length && now() - t0 < 5000 && !this.ctrl.signal.aborted) await sleep(40);
+    if (heardFast === h) heardFast = null;
+    if (!this.inbox.length) return null;
+    await logAction({ held: a.action, why: "you went on talking" });
+    return { results: [{ ok: false, error: "Not done: the user went on talking. Plan again with what they added." }] };
+  },
   async runAction(a, planObs, planRisk, m) {
     if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
     if (this.guiding) throw new StopTask("Guide mode never clicks or types.");
@@ -3277,6 +3290,7 @@ const agent = {
     };
     const staleWhy = staleTarget(a, planObs);
     if (staleWhy) return stale(staleWhy);
+    if (heardFast && !harmlessStep(a)) { const held = await this.heardHold(a); if (held) return held; }
     let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task, { opened: m?.openedApp, prev: m?.prevAct }); // after a file was read, naming a site no longer waives the ask
     // Undoing a task the user just approved undoing: the app's own undo key is covered by that OK.
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
@@ -4966,9 +4980,10 @@ function earlyLead(text) {
   if (!CONVERSATION || !listening || agent.running || pendingQuestion || heardBuf || early) return;
   if (guideFor(text) || dryFor(text)) return; // Guide mode and dry runs never act, not even early
   const t = (text || "").trim();
+  // A bare "open Safari" waits for the end of the sentence ("open Safari… no, Chrome"), and so does any
+  // sentence that changes its mind; "open Safari and …" has committed to Safari.
+  if (/\b(?:no|nope|not|actually|wait|sorry|instead|rather|i mean|scratch that)\b/i.test(t)) return;
   let lead = leadAction(t);
-  const m = !lead && t.match(/^(?:please\s+)?(?:open|launch|start|switch to)\s+(?:the\s+)?(.+?)\s*$/i);
-  if (m && installedApps.has(m[1].toLowerCase())) lead = { action: { action: "open_app", name: installedApps.get(m[1].toLowerCase()) }, note: `open_app ${m[1]}` };
   if (!lead) return;
   const a = lead.action;
   if (!(a.action === "open_app" || (a.action === "open_url" && Object.values(SITES).includes(a.url)))) return;
@@ -5234,7 +5249,7 @@ function goQuiet(why = "mute") {
 }
 // Every so often, so the button shows when Tact has gone back to waiting.
 setInterval(() => { if (WAKE() && listening) pushPill(); }, 5000);
-const setListening = (on) => { listening = on; $("ptt").classList.toggle("listening", on); $("ovmic").classList.toggle("on", on); $("ptt").textContent = on ? (CONVERSATION ? "🎙 On" : "⏹ Done") : "🎙 Talk"; };
+const setListening = (on) => { listening = on; if (on) endpointNow = ENDPOINT_MS; $("ptt").classList.toggle("listening", on); $("ovmic").classList.toggle("on", on); $("ptt").textContent = on ? (CONVERSATION ? "🎙 On" : "⏹ Done") : "🎙 Talk"; };
 // While Tact waits for your OK, a clear "do it" or "cancel" counts as soon as it is heard, without
 // waiting for the end of the sentence: someone who says "do it, do it, do it" because nothing seems
 // to happen never pauses long enough for a sentence to end (19 Dec). Only short, plain answers;
@@ -5281,6 +5296,7 @@ helper.on("stt_partial", ({ text }) => {
   if (!awake() && !w && lw == null) return; // waiting for "Hey Tact": nothing is shown, planned or sent anywhere
   const shown = w ? wakeRest(w) : lw ?? text;
   $("cmd").value = shown;
+  heardSettle(shown);
   // The words as they are heard, on the button: off unless asked for ("show what you hear"). With them on,
   // a video playing nearby looked like live captions (18 Dec).
   if (prefs.liveWords === true && typeof bubble === "function") bubble(shown || "I'm listening.", 0, true);
@@ -5380,8 +5396,76 @@ const CARRIES_ON = /\b(?:and|or|but|to|from|about|with|of|into|onto|my|the|a|an|
 function heardWait(text) {
   const t = String(text).trim();
   if (!ENDS_SENTENCE.test(t) && CARRIES_ON.test(t)) return 2200;
+  if (FAST_VOICE() && safeInstant(t)) return FAST_INSTANT_WAIT_MS;
   if (tactic(t, lastObs) || macros[macroKey(t)]) return 250;
+  // The plan made while the user talked is for exactly these words: go (see "plan while you talk").
+  if (FAST_VOICE() && spec && !spec.typed && sameWords(spec.text, t) && looksDone(t)) return FAST_PLANNED_WAIT_MS;
   return ENDS_SENTENCE.test(t) && t.split(/\s+/).length >= 3 ? 900 : 1600;
+}
+
+// ------------------------------------------------------------------ plan while you talk
+// What Skydive does well (22 Dec): it starts on what you said the moment you stop, not seconds later.
+// Here, before: the helper waited 0.9 s of quiet (1.5 s without an end mark), this page another
+// 0.25-1.6 s, and only then planned. Now, when the words being heard hold still and look finished:
+//  * the plan is started from them at once (at most one such early plan a sentence: each is billed),
+//    and the helper is asked to end the sentence after 0.45 s of quiet instead of 0.9 s;
+//  * when the finished words are the planned ones, or a command Tact runs at once made only of harmless
+//    steps (scroll, open an app or a known site, move around), it goes 0.15 s / 0.08 s after that.
+// Only harmless steps run at once: any other step waits until there has been about 1.15 s of quiet
+// (before, nothing ran until 1.8 s and more), and if the user goes on talking meanwhile it isn't done,
+// and the plan is made again with their words. Asking first before sending, deleting or paying is unchanged. Mac helper only.
+const ENDPOINT_MS = 900, FAST_ENDPOINT_MS = 450, FAST_INSTANT_WAIT_MS = 80, FAST_PLANNED_WAIT_MS = 150;
+const SETTLE_INSTANT_MS = 200, SETTLE_PLAN_MS = 300, FAST_HOLD_MS = 450, NOISE_WAIT_MS = 600; // a step that isn't harmless needs ~1.15 s of quiet (was 1.8 s and more)
+const FAST_VOICE = () => CONVERSATION && hello.impl === "swift" && HELPER_16 && prefs.fastVoice !== false;
+const normWords = (t) => String(t ?? "").toLowerCase().replace(/[^\p{L}\p{N}'\s]+/gu, " ").replace(/\s+/g, " ").trim();
+const sameWords = (a, b) => normWords(a) === normWords(b);
+// Words that end like a finished request: 2+ words, not trailing off ("… and", "… from", "…,").
+const looksDone = (t) => normWords(t).split(" ").filter(Boolean).length >= 2 && !CARRIES_ON.test(String(t).trim()) && !/[,…:;-]\s*$/.test(String(t).trim());
+// Steps that need no undo and touch nothing: they may run before Tact is sure the user has finished.
+function harmlessStep(a) {
+  if (!a) return false;
+  if (a.action === "scroll" || a.action === "open_app" || a.action === "wait") return true;
+  if (a.action === "open_url") return Object.values(SITES).includes(a.url);
+  if (a.action === "key") return NAV_KEY.test(a.text ?? "");
+  return false;
+}
+// A command Tact runs at once (no model) made only of harmless steps. Never a remembered task: it can be anything.
+function safeInstant(text) {
+  const t = String(text ?? "").trim();
+  if (!t || macros[macroKey(t)]) return false;
+  const tc = tactic(t, lastObs);
+  return !!tc && tc.actions.length > 0 && tc.actions.every((a) => harmlessStep(a) && !stepRisk(a, lastObs, "none", t));
+}
+let endpointNow = ENDPOINT_MS, settleTimer = null, earlySpecs = 0;
+let heardFast = null; // { until, resumed }: a sentence taken early; other steps wait until `until`
+function setEndpoint(ms) {
+  if (ms === endpointNow || !FAST_VOICE()) return;
+  endpointNow = ms;
+  helper.call("stt_config", { endpoint_ms: ms }).catch(() => {});
+}
+// Called with each piece of live transcript (the words since the last finished sentence).
+function heardSettle(shown) {
+  clearTimeout(settleTimer); settleTimer = null;
+  // Still talking after a sentence was taken: real words, not a sound or a filler ("um").
+  if (heardFast && now() < heardFast.until + NOISE_WAIT_MS && String(shown).split(/\s+/).some((x) => x && !FILLER.test(x))) heardFast.resumed = true;
+  if (!FAST_VOICE()) return;
+  const whole = `${heardBuf ? `${heardBuf} ` : ""}${shown}`.trim();
+  if (!looksDone(whole)) { setEndpoint(ENDPOINT_MS); return; }
+  const instant = safeInstant(whole);
+  settleTimer = setTimeout(() => {
+    settleTimer = null;
+    if (!listening || agent.running || waiting() || $("cmd").value.trim() !== String(shown).trim()) return;
+    if (instant) { setEndpoint(FAST_ENDPOINT_MS); return; }
+    if (!(spec && !spec.typed && sameWords(spec.text, whole))) {
+      // One early plan a sentence, as each is billed. A second only when the sentence just went on from
+      // the first ("find the example" … "report"): that one is the plan the sentence then uses, as the
+      // usual plan would have been.
+      const wentOn = spec && !spec.typed && normWords(whole).startsWith(`${normWords(spec.text)} `);
+      if (earlySpecs >= 2 || (earlySpecs >= 1 && !wentOn)) { setEndpoint(ENDPOINT_MS); return; }
+      earlySpecs++; speculate(whole);
+    }
+    if (spec && sameWords(spec.text, whole)) setEndpoint(FAST_ENDPOINT_MS);
+  }, instant ? SETTLE_INSTANT_MS : SETTLE_PLAN_MS);
 }
 helper.on("stt_utterance", ({ text }) => {
   text = (text || "").trim().replace(/^[,.…\s]+/, "");
@@ -5420,7 +5504,9 @@ helper.on("stt_utterance", ({ text }) => {
   $("cmd").value = heardBuf;
   scheduleHeard(heardWait(heardBuf));
 });
-helper.on("stt_speech_start", () => { if (heardTimer) scheduleHeard(1600); });
+// A sound right after a sentence was taken (a cough, a knock, or the start of more words) holds a step that
+// isn't harmless a moment longer, until words show or NOISE_WAIT_MS passes; only words hold it for good.
+helper.on("stt_speech_start", () => { if (heardFast && now() < heardFast.until) heardFast.noiseAt = now(); if (heardTimer) scheduleHeard(1600); });
 // Speculation: as soon as a piece of a sentence arrives, start planning it in the background
 // (nothing runs). If the user then stops talking with the same words, that plan is used and
 // the model's time overlaps the pause; if they say more, it is thrown away.
@@ -5434,7 +5520,7 @@ function firstPlanWantsImage(task, obs) {
 }
 function speculate(text) {
   // The same words again (a cough or a breath after the sentence): keep the plan already being made.
-  if (spec && !spec.typed && spec.text === text) return;
+  if (spec && !spec.typed && sameWords(spec.text, text)) return;
   spec?.ctrl.abort(); spec = null;
   // An answer to Tact's question is planned ahead too, as the answer it is (owner's logs, 18-19 Dec:
   // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
@@ -5466,9 +5552,12 @@ function speculate(text) {
 function scheduleHeard(ms) {
   clearTimeout(heardTimer);
   speculate(heardBuf.trim());
+  const fast = FAST_VOICE() && ms <= FAST_PLANNED_WAIT_MS;
   heardTimer = setTimeout(() => {
     heardTimer = null;
     const text = heardBuf.trim(); heardBuf = ""; $("cmd").value = ""; pillLive = ""; // taken: the live line starts empty for the next thing said
+    clearTimeout(settleTimer); settleTimer = null; earlySpecs = 0; setEndpoint(ENDPOINT_MS); // the next sentence starts afresh
+    heardFast = fast ? { until: now() + FAST_HOLD_MS, resumed: false } : null;
     const woke = heardWoke || !WAKE(); heardWoke = false;
     if (!text || ((FILLER.test(text) || text.split(/\s+/).filter((w) => !FILLER.test(w)).length === 0) && !answersQuestion(text))) return;
     if (echoesLastReply(text)) { ui.log(`ignored (my own reply): ${text}`); return; }
@@ -5479,7 +5568,7 @@ function scheduleHeard(ms) {
     else {
       const task = withPendingQuestion(text);
       voiceTurn = { woke };
-      if (sp && sp.text === text && sp.task === task && sp.obs) agent.run(task, sp);
+      if (sp && sameWords(sp.text, text) && sameWords(sp.task, task) && sp.obs) agent.run(task, sp);
       else { sp?.ctrl.abort(); agent.run(task); }
     }
   }, ms);

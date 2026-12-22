@@ -32,6 +32,7 @@ setup=(
   24 'PREFS={"wake":false}'                           # the button's idle states (not listening for "Hey Tact")
   5401 'KEY=1 PREFS={"model":"ext:minimax:MiniMax-M4"}'   # a model of the user's own, through the helper
   36 'OVERLAY=unavailable PREFS={"sounds":true,"overlay":true}'  # Tact.app / Tact.exe: the window can't become the floating button
+  7101 'HELPER_VERSION=0.16.3-swift APPS=Safari,Chrome,Notes,Calendar,Mail,Music,Finder PREFS={"speak":false}'  # plan while you talk: the Mac helper, some apps
 )
 # Remembered tasks and older settings, as the page saves them (~/.antdrive/macros.json, prefs.json).
 MACROS_13='{"type world into the name box":{"task":"Type world into the name box","app":"Safari","steps":[{"do":{"action":"type","text":"world"}},{"do":{"action":"key","text":"Return"}}],"say":"Typed world."}}'
@@ -40,7 +41,7 @@ PREFS_21='{"imgStats":{"Google Chrome: 1518.0 · ETH Perp · Coinbase":{"ask":1,
 default_prefs='{"sounds":true}'
 # Seconds before a scenario counts as hung. Scenario 10 is the whole self-test, with real waits.
 typeset -A limit
-limit=(10 300)
+limit=(10 300 7101 600)
 
 scenarios=("$@")
 # Every scenario: the numbers in smoke.mjs and the files in tests/scenarios/ (no list to keep by hand,
