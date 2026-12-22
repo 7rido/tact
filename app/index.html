@@ -1376,7 +1376,11 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
     line = line.trim().replace(/^```(json)?|```$/g, "").trim();
     if (!line.startsWith("{")) return;
     if (m && !firstLine) { firstLine = true; m.firstLineMs = m.firstLineMs ?? Math.round(now() - tCall); }
-    try { onLine(JSON.parse(line)); } catch { console.warn("bad plan line", line); }
+    // A line that starts like a step but can't be read (an unescaped quote in a "type" text, a
+    // reply cut off) is passed on as { unreadable }, so the steps after it don't run without it.
+    let obj;
+    try { obj = JSON.parse(line); } catch { console.warn("bad plan line", line); obj = { unreadable: line.slice(0, 100) }; }
+    try { onLine(obj); } catch (e) { console.warn("plan line not handled", e); }
   };
   // (Claude, probe on the M1 Pro: screenshot calls were faster on "default" (~0.7 s) than "quick"
   // (~1.7 s), so Fast uses Smart for screenshots. Any other choice is used for every plan.)
@@ -3417,6 +3421,8 @@ const agent = {
         let screenSteps = 0;  // steps of this plan that act on the screen (file and size steps don't)
         const lookSaid = [];  // what the size steps of this plan really changed
         let prevChanged = false, prevLoad = false, textLook = false, lastCheckOk = false, checkMiss = null;
+        let badLine = false;   // a line of this plan couldn't be read: the steps after it were not run
+        let planChecks = false; // some step of this plan said what to expect on screen ("check")
         // Steps run as their lines stream in; this chain keeps them in order.
         let chain = Promise.resolve();
         // Quick start: only the first plan, only from text, only a plain command (see quickStartFor).
@@ -3626,10 +3632,23 @@ const agent = {
         planSteps = { done: 0, total: 0 };
         const onLine = (line) => {
           if (line.do) planSteps.total++;
+          if (line.do && line.check) planChecks = true;
           if (line.thought) { header = line; ui.log(`plan ${m.plans}: ${line.thought}`, m.fileRead ? `plan ${m.plans}: (not kept: this task read your files)` : undefined); history.push(`Plan ${m.plans}: ${line.thought}`); }
           // (the no-op catch only marks a "No" or a stop as seen while the plan is still streaming; `await chain` below still gets it)
           else if (line.do) { chain = chain.then(() => runStep(line)); chain.catch(() => {}); }
           else if (line.end) end = line;
+          // An unreadable line stops the plan there, in order: the steps before it finish first, then
+          // the plan counts as failed and is made again. (Before, a dropped "type" line still let the
+          // "key Return" after it run.) Its text goes to the next plan only, masked: not to the log, and
+          // (no leading "- ") not to the undo journal either, which lists what was done.
+          else if (line.unreadable != null) {
+            chain = chain.then(() => {
+              if (failed || planSignal.aborted || cut) return;
+              badLine = true; failed = "a plan line couldn't be read";
+              history.push(`A plan line couldn't be read (${maskSecrets(String(line.unreadable))}); the steps after it were not run.`);
+            });
+            chain.catch(() => {});
+          }
         };
 
         try {
@@ -3675,6 +3694,7 @@ const agent = {
         if (failed) {
           ui.log(`replan: ${failed}`);
           if (zoomNext) {} // the close-up is the next look
+          else if (badLine) {} // the model wrote a line badly; the screen held no surprise, so no screenshot for it
           else if (textLook) await helper.once("screen_settled", FAST() ? 500 : 1500);
           // A check that missed although the screen changed: the new elements usually tell what
           // happened, so plan from them; a screenshot only when nothing changed.
@@ -3723,6 +3743,13 @@ const agent = {
               wantImage = true; obs = lastObs; continue;
             }
             say = v?.say || end.say || "Done.";
+            // The done-check came back with nothing usable (an error, or an answer that can't be read).
+            // For a risky plan, or one whose steps expected something on screen, don't let that sound
+            // like a confirmed success. (Not kept as a remembered task either: that needs complete === true.)
+            if (typeof v?.complete !== "boolean" && ((header.risk && header.risk !== "none") || planChecks)) {
+              say = `${end.say || "Done."} I couldn't double-check it on screen.`;
+              ui.log("the done-check gave no answer: not confirmed on screen"); m.unconfirmed = true;
+            }
             if (v?.complete === true) for (const sp of spotCandidates.splice(0)) learnSpot(sp);
             if (v?.complete === true && !v.background && m.plans === 1 && !this.inbox.length && trace.length && trace.length <= 15
                 && !task.includes("(You asked:") && !this.undoApproved && macroKey(task).split(" ").length >= 3
@@ -3757,7 +3784,7 @@ const agent = {
         : m.macro ? `${total}s · ${m.shown ? "shown once" : m.adapted ? "remembered task with other values" : "remembered task"}, no model · ${m.steps} actions`
         : m.speculative ? `${total}s · planned while you talked · ${m.plans} plan(s), model ${(m.modelMs / 1000).toFixed(1)}s · ${m.steps} actions · first action at ${m.firstActionAt != null ? (m.firstActionAt / 1000).toFixed(1) + "s" : "-"}`
         : `${total}s · ${m.plans} plan(s), model ${(m.modelMs / 1000).toFixed(1)}s · ${m.steps} actions, acting ${(m.actMs / 1000).toFixed(1)}s` +
-          ` · ${m.images} screenshot(s)${m.verifies ? ` · verified` : ""} · first action at ${m.firstActionAt != null ? (m.firstActionAt / 1000).toFixed(1) + "s" : "-"}`;
+          ` · ${m.images} screenshot(s)${m.unconfirmed ? " · not confirmed" : m.verifies ? ` · verified` : ""} · first action at ${m.firstActionAt != null ? (m.firstActionAt / 1000).toFixed(1) + "s" : "-"}`;
       const stats = stats0 + (FAST() && !m.dry && !m.guide ? ` · fastest${m.deferred ? `, ${m.deferred} check(s) deferred` : ""}` : "") +
         (m.finds ? ` · ${m.finds} found by name` : "") + (m.pieces ? ` · ${m.pieces} part(s) from memory` : "") + (m.recalls ? ` · ${m.recalls} recalled` : "") +
         (m.spotLooks ? " · a learned place spared a picture" : "") + (m.waits ? ` · ${m.waits} wait(s)` : "") + (m.readAsText ? ` · ${m.readAsText} look(s) read as text` : "") + (m.reads ? ` · read the pixels ${m.reads}x in ${(m.readMs / 1000).toFixed(1)}s` : "") +
