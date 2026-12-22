@@ -5027,6 +5027,16 @@ helper.on("stt_level", ({ rms }) => {
 let heardBuf = "", heardTimer = null;
 const FILLER = /^(um+|uh+|erm*|hmm+|yeah|yes|yep|okay|ok|so|and|or|like|well|right)[\s.,!?…]*$/i;
 const ENDS_SENTENCE = /[.!?]["')\]]?\s*$/;
+// How long to wait, after the helper's own pause, before acting on what was heard (idea from Benson,
+// MIT): a command Tact runs at once (a scroll, a remembered task) 0.25 s; words that clearly carry on
+// ("open the email from", "… and") with no end mark 2.2 s; a finished sentence of 3+ words 0.9 s; else 1.6 s.
+const CARRIES_ON = /\b(?:and|or|but|to|from|about|with|of|into|onto|my|the|a|an|your|then|because|saying|um+|uh+)[\s,…]*$/i;
+function heardWait(text) {
+  const t = String(text).trim();
+  if (!ENDS_SENTENCE.test(t) && CARRIES_ON.test(t)) return 2200;
+  if (tactic(t, lastObs) || macros[macroKey(t)]) return 250;
+  return ENDS_SENTENCE.test(t) && t.split(/\s+/).length >= 3 ? 900 : 1600;
+}
 helper.on("stt_utterance", ({ text }) => {
   text = (text || "").trim().replace(/^[,.…\s]+/, "");
   if (!text || !listening) return; // (a sentence finished just as the microphone was closed)
@@ -5053,7 +5063,7 @@ helper.on("stt_utterance", ({ text }) => {
   if (WAKE()) awakeUntil = Date.now() + AWAKE_MS;
   heardBuf = heardBuf ? `${heardBuf} ${text}` : text;
   $("cmd").value = heardBuf;
-  scheduleHeard(ENDS_SENTENCE.test(text) && text.split(/\s+/).length >= 3 ? 900 : 1600);
+  scheduleHeard(heardWait(heardBuf));
 });
 helper.on("stt_speech_start", () => { if (heardTimer) scheduleHeard(1600); });
 // Speculation: as soon as a piece of a sentence arrives, start planning it in the background
@@ -5068,6 +5078,8 @@ function firstPlanWantsImage(task, obs) {
     VISUAL_TASK.test(task) || (imageFirst(imgKey(obs)) && !knownSpot);
 }
 function speculate(text) {
+  // The same words again (a cough or a breath after the sentence): keep the plan already being made.
+  if (spec && !spec.typed && spec.text === text) return;
   spec?.ctrl.abort(); spec = null;
   // An answer to Tact's question is planned ahead too, as the answer it is (owner's logs, 18-19 Dec:
   // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
