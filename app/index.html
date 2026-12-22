@@ -3005,7 +3005,7 @@ const overlay = {
   // beside it ("Clicking Save"). Drawn by the helper, so it shows whether or not this window is an
   // overlay (Tact.app's never is), and it is never in Tact's own screenshots.
   async ring(frame) {
-    if (!frame || !(inTask || NATIVE_PILL)) return;
+    if (!frame || !(inTask || (NATIVE_PILL && MAC_HELPER))) return;
     // Helper 0.6+: a native, click-through highlight window. Older helpers: no ring.
     helper.call("highlight", { frame: frame.length === 4 ? frame : [frame[0] - 14, frame[1] - 14, 28, 28], ms: stepNow ? 1100 : 700, ...(stepNow ? { label: stepNow } : {}) }).catch(() => {});
     return;
@@ -3097,6 +3097,10 @@ function bubble(text, ms = 0, live = false) {
 // The pill's words: what Tact is doing right now, at a glance.
 let fabDetail = "", lastDoneAt = 0;
 let stepNow = null; // the current step in words (stepWords), for the ring's label
+// The Mac helper's own button and ring (not Tact.exe's on Windows). Its planning look needs 0.17;
+// an older one would show "planning" as an idle orb and drop the plan's progress arc.
+const MAC_HELPER = hello.impl === "swift";
+const PLAN_STATE = MAC_HELPER && NATIVE_PILL && (Number(String(hello.version).split(".")[0] ?? 0) > 0 || Number(String(hello.version).split(".")[1] ?? 0) >= 17);
 function orbState() {
   try { // runs from load on; listening/agent exist only once the script has got that far
     const confirming = $("confirm").classList.contains("show");
@@ -3133,7 +3137,7 @@ function pushPill() {
     else if (agent.running && agent.guiding) { msg.state = "guide"; msg.text = agent.dryRunning ? "Dry run: planning, doing nothing" : fabDetail || "Looking…"; }
     else if (confirming) { msg.state = "confirm"; msg.text = "Needs your OK"; msg.actions = [{ id: "no", title: "Cancel" }, { id: "yes", title: "Do it" }]; }
     else if (agent.running) {
-      msg.state = agent.phase === "planning" ? "planning" : "working"; msg.text = (fabDetail || "Working…") + (taskQueue.length ? ` · ${taskQueue.length} waiting` : "");
+      msg.state = agent.phase === "planning" && PLAN_STATE ? "planning" : "working"; msg.text = (fabDetail || "Working…") + (taskQueue.length ? ` · ${taskQueue.length} waiting` : "");
       if (HELPER_16) msg.progress = planSteps.total ? Math.round(planSteps.done / planSteps.total * 100) / 100 : null;
       if (pillHover) msg.actions = [{ id: "stop", title: "Stop" }];
     }
