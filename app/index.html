@@ -4752,16 +4752,18 @@ function lateWake(text) {
   return null;
 }
 // "Stop", said as the whole thing: "Stop.", "Okay, stop.", "Please stop.", "No, stop!", "Wait.", "Stop it
-// now, Tact." Not "stop the music" or "stop sharing" (a task, or mid-task a correction), nor "don't stop"
-// or "click the stop button". While a task runs, the strong words (stop, cancel, abort, halt) stop it as
-// soon as they are heard, before the sentence ends; "wait", "hold on", "pause" and "never mind" when it ends
-// (they also begin corrections: "wait, the blue one").
+// now, Tact." When nothing runs, "stop the music" or "stop sharing" is a task. While a task runs, a
+// sentence that starts with a strong word (stop, cancel, abort, halt) stops it too: "stop typing",
+// "stop, that's the wrong window", even before the sentence ends (stopHeard). Never "don't stop",
+// "click the stop button" or "stop button" (what to click: a correction). "Wait", "hold on", "pause"
+// and "never mind" stop only said alone: with more words they begin corrections ("wait, the blue one").
 const STOP_LEAD = "(?:(?:okay|ok|no|nope|please|uh+|um+|er+|erm|hmm+|oh|so|well|and|yeah|alright|hey|tact|now|just)[\\s,.!…]+)*(?:please\\s+)?";
 const STOP_TAIL = "(?:[\\s,.!…]+(?:now|please|it|tact|right now|a (?:second|sec|minute|moment)))*[\\s.!?…]*$";
 const STOP_ANY = "stop|cancel|abort|halt|pause|wait|hold on|never ?mind";
 const STOP_RE = new RegExp(`^${STOP_LEAD}(?:${STOP_ANY})(?:[\\s,.!…]+(?:${STOP_ANY}))*${STOP_TAIL}`, "i");
-const STOP_NOW_RE = new RegExp(`^${STOP_LEAD}(?:stop|cancel|abort|halt)(?:[\\s,.!…]+(?:stop|cancel|abort|halt))*${STOP_TAIL}`, "i");
-const isStop = (t, now = false) => (now ? STOP_NOW_RE : STOP_RE).test(String(t ?? "").trim());
+const STOP_START_RE = new RegExp(`^${STOP_LEAD}(?:stop|cancel|abort|halt)\\b(?!-)(?![\\s,.!…]+(?:button|sign|icon|key|watch|symbol|bar|light)s?\\b)`, "i");
+// running: a task runs, so a sentence starting with a strong word counts too.
+const isStop = (t, running = false) => { const x = String(t ?? "").trim(); return STOP_RE.test(x) || (running && STOP_START_RE.test(x)); };
 // Loose ways to say it count too (owner's Mac, 19 Dec: "put yourself on mute" got "I can't mute
 // just myself"). Only phrasings about Tact itself: "can you mute?" is about the Mac's sound.
 const MUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*|(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:just\s+)?(?:mute yourself|(?:put|set) yourself (?:on|to) mute|go on mute|go quiet|stay quiet|keep quiet|be quiet|stop listening(?: to me)?|turn yourself off|switch yourself off|turn (?:off )?your (?:mic|microphone)(?: off)?|turn off your (?:mic|microphone))(?:[\s,]+(?:please|now|for now|for a (?:bit|while|minute)|tact))*[\s.!?]*)$/i;
@@ -4866,16 +4868,15 @@ function partialAnswer(text) {
   partialAnswered = true; partialAnsweredAt = Date.now();
   voiceAnswer(text);
 }
-// While a task runs, "stop" (or "okay, stop", "cancel") stops it as soon as it is heard, without
-// waiting for the end of the sentence: 0.4 s after the words heard so far are a stop, unless more
-// words come ("stop the music" mid-task is a correction). Once: the sentence's end then only clears
-// what was heard.
+// While a task runs, words heard so far that start with "stop" (or "okay, stop", "cancel") stop it
+// without waiting for the end of the sentence: 0.4 s after they are first heard, the time for a
+// "button" that would make it something to click. More words after the stop word ("stop typing")
+// keep it armed. Once: the sentence's end then only clears what was heard.
 let stopHeardAt = 0, stopSoon = null;
 function stopHeard(text) {
-  clearTimeout(stopSoon); stopSoon = null;
-  if (!agent.running || echoesLastReply(text)) return false;
   const t = String(text ?? "").replace(LEADING_SOUNDS, "").trim(), w = t.match(WAKE_RE);
-  if (!isStop(w ? wakeRest(w) : t, true)) return false;
+  if (!agent.running || echoesLastReply(text) || !STOP_START_RE.test(w ? wakeRest(w) : t)) { clearTimeout(stopSoon); stopSoon = null; return false; }
+  if (stopSoon) return true; // armed already: "stop" became "stop typing"
   stopSoon = setTimeout(() => {
     stopSoon = null;
     if (!agent.running) return;
@@ -5003,9 +5004,10 @@ helper.on("stt_utterance", ({ text }) => {
   if (w || lw != null || dw || late != null) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw ?? late; wakeUp(!!rest); text = rest; if (!text) return; }
   else if (!awake() && /^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) ui.log(`heard "${bare.split(/\s+/).slice(0, 2).join(" ")}" while waiting: not the wake phrase`);
   if (voiceAnswer(text)) { if (WAKE()) awakeUntil = Date.now() + AWAKE_MS; return; }
-  if (isStop(text)) { // (the sentence's start may already have stopped the task: stopHeard)
+  const stoppedSoon = Date.now() - stopHeardAt < 8000; // (the sentence's start already stopped the task: stopHeard)
+  if (isStop(text, agent.running || stoppedSoon)) {
     clearTimeout(stopSoon); stopSoon = null; clearTimeout(heardTimer); heardBuf = ""; $("cmd").value = "";
-    if (agent.running || Date.now() - stopHeardAt > 8000) agent.stop("Stopped: you said stop.");
+    if (agent.running || !stoppedSoon) agent.stop("Stopped: you said stop.");
     stopHeardAt = 0; return;
   }
   if (!awake()) { // waiting for "Hey Tact": dropped here, on this Mac (only that something was heard is logged)

@@ -12,14 +12,14 @@ export default async ({ a, t, sleep, J, prompts, emit }) => {
   t("words heard so far with 'stop' in the middle don't stop it", a.running && !/you said stop/.test(a.stopReason ?? ""));
   await run; await sleep(200); while (a.running) await sleep(50);
   t("'Click the stop button.' mid-task is a correction, not a stop", !/you said stop/.test(a.stopReason ?? "") && prompts.slice(p0).some((p) => /The user added while you were working[^\n]*click the stop button/i.test(p)), a.lastSay);
-  // "Stop the music." mid-task: "stop", heard first, waits a moment for more words; with them it is a correction too.
+  // "Wait, the blue one." mid-task: "wait" with more words begins a correction, not a stop.
   const p1 = prompts.length;
-  globalThis.__sampleTexts = [slow, J({ thought: "pause the player", risk: "none" }, { end: true, done: true, say: "Paused the example player." })];
+  globalThis.__sampleTexts = [slow, J({ thought: "the blue one", risk: "none" }, { end: true, done: true, say: "Picked the blue one." })];
   const run2 = a.run("sort the example files"); await sleep(700);
-  for (const text of ["hey tact stop", "hey tact stop the", "hey tact stop the music"]) { emit("stt_partial", { text }); await sleep(150); }
-  emit("stt_utterance", { text: "Hey Tact, stop the music." });
+  for (const text of ["hey tact wait", "hey tact wait the", "hey tact wait the blue one"]) { emit("stt_partial", { text }); await sleep(150); }
+  emit("stt_utterance", { text: "Hey Tact, wait, the blue one." });
   await sleep(800);
-  t("'stop the music' heard word by word mid-task doesn't stop it", a.running && !/you said stop/.test(a.stopReason ?? ""));
+  t("'wait, the blue one' mid-task doesn't stop it", a.running && !/you said stop/.test(a.stopReason ?? ""));
   await run2; await sleep(200); while (a.running) await sleep(50);
-  t("  it is a correction", !/you said stop/.test(a.stopReason ?? "") && prompts.slice(p1).some((p) => /The user added while you were working[^\n]*stop the music/i.test(p)), a.lastSay);
+  t("  it is a correction", !/you said stop/.test(a.stopReason ?? "") && prompts.slice(p1).some((p) => /The user added while you were working[^\n]*wait, the blue one/i.test(p)), a.lastSay);
 };

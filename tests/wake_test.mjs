@@ -52,13 +52,14 @@ const STOP_LEAD = "(?:(?:okay|ok|no|nope|please|uh+|um+|er+|erm|hmm+|oh|so|well|
 const STOP_TAIL = "(?:[\\s,.!…]+(?:now|please|it|tact|right now|a (?:second|sec|minute|moment)))*[\\s.!?…]*$";
 const STOP_ANY = "stop|cancel|abort|halt|pause|wait|hold on|never ?mind";
 const STOP_RE = new RegExp(`^${STOP_LEAD}(?:${STOP_ANY})(?:[\\s,.!…]+(?:${STOP_ANY}))*${STOP_TAIL}`, "i");
-const STOP_NOW_RE = new RegExp(`^${STOP_LEAD}(?:stop|cancel|abort|halt)(?:[\\s,.!…]+(?:stop|cancel|abort|halt))*${STOP_TAIL}`, "i");
-const isStop = (t, now = false) => (now ? STOP_NOW_RE : STOP_RE).test(String(t ?? "").trim());
-const S = (x, want, now = false) => { if (isStop(x, now) !== want) { bad++; console.log("FAIL stop:", JSON.stringify(x), now ? "(heard so far)" : "", "->", !want); } };
+const STOP_START_RE = new RegExp(`^${STOP_LEAD}(?:stop|cancel|abort|halt)\\b(?!-)(?![\\s,.!…]+(?:button|sign|icon|key|watch|symbol|bar|light)s?\\b)`, "i");
+const isStop = (t, running = false) => { const x = String(t ?? "").trim(); return STOP_RE.test(x) || (running && STOP_START_RE.test(x)); };
+const S = (x, want, now = false) => { if (isStop(x, now) !== want) { bad++; console.log("FAIL stop:", JSON.stringify(x), now ? "(a task running)" : "", "->", !want); } };
 for (const x of ["Stop.", "stop", "Okay, stop.", "Please stop.", "No, stop!", "Wait.", "Hold on.", "Never mind.", "Nevermind", "Cancel.", "Abort!", "Halt.", "Pause.", "Uh, stop.", "Stop it.", "Stop now, Tact.", "Okay please stop", "Stop, stop, stop!", "Wait a second.", "Hold on a sec"]) S(x, true);
 for (const x of ["Stop the music.", "Stop sharing.", "Don't stop.", "I can't stop.", "Click the stop button.", "Press stop.", "The stop sign.", "A stop.", "No.", "Okay.", "Stopwatch", "Wait for the page to load.", "Pause the video.", "stopping"]) S(x, false);
-for (const x of ["stop", "okay stop", "Please stop", "no cancel"]) S(x, true, true);
-for (const x of ["wait", "hold on", "pause", "never mind", "stop the", "click the stop"]) S(x, false, true);
+// While a task runs, a sentence that starts with a strong stop word stops it too; "wait …" with more words, and what to click, don't.
+for (const x of ["Stop the music.", "stop typing", "Stop doing that.", "Stop, that's the wrong window.", "No, stop typing", "Okay cancel that", "Abort the upload", "stop the", "Please stop scrolling"]) S(x, true, true);
+for (const x of ["Click the stop button.", "Stop button.", "the stop sign", "Stop-motion video", "Stopwatch", "Don't stop.", "Wait, the blue one.", "Hold on, use the other tab.", "Never mind the title", "Pause the video.", "No, the other one."]) S(x, false, true);
 // A short answer to Tact's open question isn't dropped as a filler (the page also checks the question is open and recent).
 const SHORT_ANSWER = /^(?:(?:yes|yeah|yep|okay|ok|right|sure)[\s.,!?…]*)+(?:please[\s.,!?…]*)?$/i;
 for (const x of ["Yes.", "Yeah.", "Yep!", "Okay.", "OK", "Right.", "Sure.", "Yes please.", "Yeah, sure.", "Okay, yes please"]) if (!SHORT_ANSWER.test(x)) { bad++; console.log("FAIL short answer:", JSON.stringify(x)); }
