@@ -119,7 +119,8 @@ const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path)
     : m.cmd === "key_prompt" ? (globalThis.__key = true, (globalThis.__keyPrompts ??= []).push(m.args), { result: "saved", saved: true, host: "api.deepseek.com" })
     : m.cmd === "key_check" ? { ok: true, status: 200, models: ["deepseek-flash"] }
     : m.cmd === "key_delete" ? (globalThis.__key = false, { deleted: true })
-    : m.cmd === "llm" ? ((globalThis.__llm ??= []).push(m.args), m.reply = globalThis.__llmTexts?.shift() ?? globalThis.__llmText ?? PLAN, setTimeout(() => { for (const part of m.reply.match(/[\s\S]{1,40}/g)) cbs.out(JSON.stringify({ event: "llm_delta", data: { rid: m.args.rid, text: part } }) + "\n"); }, 0), { text: m.reply, ms_first: 5, ms_total: 9 })
+    : m.cmd === "llm_cancel" ? ((globalThis.__llmCancelled ??= new Set()).add(m.args?.rid), {})
+    : m.cmd === "llm" ? ((globalThis.__llm ??= []).push(m.args), m.reply = globalThis.__llmTexts?.shift() ?? globalThis.__llmText ?? PLAN, m.wait = globalThis.__llmDelayMs ?? 0, setTimeout(() => { if (globalThis.__llmCancelled?.has(m.args.rid)) return; for (const part of m.reply.match(/[\s\S]{1,40}/g)) cbs.out(JSON.stringify({ event: "llm_delta", data: { rid: m.args.rid, text: part } }) + "\n"); }, m.wait), { text: m.reply, ms_first: 5, ms_total: 9 })
     : m.cmd === "pill" ? ((globalThis.__pills ??= []).push(m.args), {})
     : m.cmd === "settings" ? lookMock(m.args ?? {})
     : m.cmd === "act" && m.args.actions[0].action === "files" ? (acts.push(m.args), { executed: 1, results: [filesMock(m.args.actions[0])], stopped: null })
@@ -127,7 +128,9 @@ const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path)
     : m.cmd === "act" ? (acts.push(m.args), nActs++, { executed: 1, results: [{ index: 0, ok: true, ms: 1 }], stopped: null }) : m.cmd === "a11y_state" ? {} : m.cmd === "voices" ? { voices: [] } : m.cmd === "stt_locales" ? { locales: [] } : {};
   // A Mac where nothing has been allowed yet: looking at the screen is refused.
   if (process.env.PERMS === "none" && ["watch", "observe", "act"].includes(m.cmd)) { setTimeout(() => cbs.out(JSON.stringify({ id: m.id, ok: false, error: { code: "no_permission", message: "Screen Recording is not granted to Tact Helper" } }) + "\n"), 1); return; }
-  setTimeout(() => cbs.out(JSON.stringify({ id: m.id, ok: true, result }) + "\n"), 1); } } }; return p; };
+  // (__llmDelayMs: a model of the user's own that is silent that long before it answers.)
+  // A cancelled model call answers "cancelled", as the helper does.
+  setTimeout(() => cbs.out(JSON.stringify(m.cmd === "llm" && globalThis.__llmCancelled?.has(m.args.rid) ? { id: m.id, ok: false, error: { code: "cancelled", message: "cancelled" } } : { id: m.id, ok: true, result }) + "\n"), m.cmd === "llm" ? (m.wait ?? 0) + 1 : 1); } } }; return p; };
 const files = { "prefs.json": process.env.PREFS || "{}", "macros.json": process.env.MACROS || "{}", "journal.json": "[]" };
 const desktop = new Proxy({ ...(process.env.STANDALONE === "1" ? { standalone: true } : {}), ...(process.env.OVERLAY ? { permissions: { state: async () => process.env.OVERLAY, request: async () => ({ overlay: process.env.OVERLAY }) } } : {}), os: { homedir: async () => "/Users/test" }, childProcess: { spawn: proc },
   fs: { readFile: async (p) => { if (globalThis.__files?.has(String(p))) return globalThis.__files.get(String(p)); if (String(p).endsWith(".jpg")) return new Uint8Array(4); const k = Object.keys(files).find((f) => String(p).endsWith(f)); if (k) return files[k]; throw new Error("ENOENT"); }, writeFile: async (p, d) => { (globalThis.__files ??= new Map()).set(String(p), d); }, appendFile: async (p, line) => { (globalThis.__appended ??= []).push(String(line)); if (/^\{"t":\d+,"task"/.test(String(line)) && !/"say"/.test(String(line))) (globalThis.__started ??= []).push(JSON.parse(line).task); if (/"scheduled_start"/.test(String(line))) (globalThis.__schedStarts ??= []).push(JSON.parse(line)); if (/"confirm"/.test(String(line))) (globalThis.__confirms ??= []).push(JSON.parse(line)); if (/"stats"/.test(String(line))) globalThis.__stats = JSON.parse(line).stats; if (process.env.SCENARIO && process.env.VERBOSE) console.log("  LOG", Date.now() % 100000, String(line).trim().slice(0, 230)); }, mkdir: async () => {}, readdir: async () => [] } },
@@ -147,11 +150,14 @@ const sample = Object.assign(async (prompt, opts) => { prompts.push(prompt); if 
   if (verify) globalThis.__verifies = (globalThis.__verifies ?? 0) + 1;
   const text = /A Mac agent says it did one step/.test(prompt) ? (globalThis.__stepWorked ?? '{"worked": false, "why": "stand-in"}') : verify ? '{"complete": true, "why": "", "say": "Verified."}' : globalThis.__sampleTexts?.length ? globalThis.__sampleTexts.shift() : stPlan(prompt) ?? (process.env.SCENARIO === "2" ? PLAN2 : process.env.SCENARIO ? PLAN : "");
   if (opts?.images?.length) globalThis.__imagesSent = (globalThis.__imagesSent ?? 0) + opts.images.length;
+  // A scripted reply can also be an Error (thrown, as a busy model's) or { hang: true } (no answer until cancelled).
+  if (text instanceof Error) throw text;
+  if (text && typeof text === "object" && text.hang) return new Promise((_, rej) => opts?.signal?.addEventListener("abort", () => rej(Object.assign(new Error("cancelled"), { name: "AbortError" })), { once: true }));
   opts?.onText?.({ text }); return { text }; }, { limits: async () => ({ images: true }) });
 globalThis.claude = { use: async (n) => (n === "desktop" ? desktop : n === "sample" && process.env.STANDALONE !== "1" ? sample : null) };
 const m = src.match(/<script type="module">([\s\S]*?)<\/script>/);
 const file = process.argv[2] + ".smoke.mjs";
-fs.writeFileSync(file, m[1] + "\n;globalThis.awake = typeof awake === 'function' ? awake : () => false; globalThis.__done = { agent, LABS, labsOn: labsOn(), HELPER_10, observeArgs: observeArgs({ image: true, ocr: true, film: 2 }), prefs: typeof prefs === 'object' ? prefs : null, askModel: typeof askModel === 'function' ? askModel : null, tier: () => document.getElementById('tier').value, sched: typeof schedTick === 'function' ? { tick: schedTick, queue: taskQueue, list: () => schedules } : null };\n");
+fs.writeFileSync(file, m[1] + "\n;globalThis.awake = typeof awake === 'function' ? awake : () => false; globalThis.__done = { agent, LABS, labsOn: labsOn(), HELPER_10, observeArgs: observeArgs({ image: true, ocr: true, film: 2 }), prefs: typeof prefs === 'object' ? prefs : null, askModel: typeof askModel === 'function' ? askModel : null, setStall: typeof STALL_FIRST_MS === 'number' ? (a, b) => { STALL_FIRST_MS = a; STALL_FLOWING_MS = b; } : null, tier: () => document.getElementById('tier').value, sched: typeof schedTick === 'function' ? { tick: schedTick, queue: taskQueue, list: () => schedules } : null };\n");
 process.on("unhandledRejection", (e) => { console.log("UNHANDLED", e?.stack?.split("\n").slice(0, 3).join(" | ")); });
 const t = setTimeout(() => { console.log("TIMEOUT: start-up did not finish; helper commands sent:", sent.join(",")); process.exit(2); }, 25000);
 try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.10:", __done.HELPER_10, "· switches on:", __done.labsOn.join(", ") || "none", "· look args:", JSON.stringify(__done.observeArgs)); 
