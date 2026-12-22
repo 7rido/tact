@@ -2,13 +2,21 @@
 //
 //   pill {visible?, state, text?, bubble?, bubble_ms?, level?} -> ok
 //   pill_level {level}                                         -> ok (cheap, ~10/s)
-//   events: pill_click {button}, pill_menu {item}, pill_moved {right, bottom}
+//   pill_avoid {frames?}                                       -> ok once it stands aside (or back home)
+//   events: pill_click {button}, pill_menu {item}, pill_moved {right|left, bottom, display}, pill_resized {scale}
 //
 // States: idle (a 36 pt glowing orb), listening (green orb + waveform), heard, working (shimmering
 // orb + step text), confirm (orange hairline), done (green, then back to idle after 2 s), error,
 // paused (blue: waiting for the user, e.g. Guide mode's "your turn"), guide (violet), countdown.
 // The pill is one non-activating panel, the reply bubble another, both click-through outside their
 // shapes. Our own screen capture excludes the helper's windows, so the model never sees them.
+//
+// Where it sits is the user's: drag it anywhere, on any display, and it stays there (it goes to the
+// side of the screen only when let go within 24 pt of it, or always with settings {pill_snap: true}).
+// The spot is kept per display in pill.json. Its size: drag the knob at its lower corner, Option-drag
+// it, or pinch on a trackpad; the page hears pill_resized and keeps its slider in step. While Tact
+// clicks, types into or points at something the button or its bubble covers, the button stands
+// aside (pill_avoid), and goes back when the task ends.
 
 import AppKit
 import QuartzCore
@@ -339,6 +347,26 @@ final class PillButton: NSButton {
     }
 }
 
+/// The resize knob at the pill's lower corner, away from where the pill is pinned (shown on hover).
+final class GripView: NSView {
+    /// The way that makes the pill bigger (a unit vector, from the glass's middle to the knob).
+    var dir = CGVector(dx: -0.7, dy: -0.7) { didSet { needsDisplay = true } }
+    override func draw(_ r: NSRect) {
+        let b = bounds.insetBy(dx: 1, dy: 1)
+        NSColor(white: 1, alpha: 0.92).setFill()
+        let c = NSBezierPath(ovalIn: b); c.fill()
+        NSColor(white: 0, alpha: 0.35).setStroke(); c.lineWidth = 0.75; c.stroke()
+        // Two short strokes across the way it pulls, like a window's grip.
+        NSColor(white: 0.12, alpha: 0.85).setStroke()
+        let n = CGVector(dx: -dir.dy, dy: dir.dx), mid = NSPoint(x: b.midX, y: b.midY), half = b.width * 0.26
+        for off in [-0.16, 0.16] {
+            let o = NSPoint(x: mid.x + dir.dx * b.width * off, y: mid.y + dir.dy * b.width * off)
+            let l = NSBezierPath(); l.lineWidth = 1.3; l.lineCapStyle = .round
+            l.move(to: NSPoint(x: o.x - n.dx * half, y: o.y - n.dy * half)); l.line(to: NSPoint(x: o.x + n.dx * half, y: o.y + n.dy * half)); l.stroke()
+        }
+    }
+}
+
 final class PillView: GlassView {
     let orb = OrbView(frame: NSRect(x: 0, y: 0, width: 14, height: 14))
     let wave = WaveView(frame: NSRect(x: 0, y: 0, width: 25, height: 16))
@@ -354,6 +382,19 @@ final class PillView: GlassView {
     private var longTimer: DispatchWorkItem?
     private var longFired = false
     private var singleClick: DispatchWorkItem?
+    /// Resizing by hand: the knob, Option-drag, or a pinch. Starting size, where the drag began, the
+    /// way that grows it, and how many points of drag double it (about the glass's diagonal, so the
+    /// knob stays under the pointer).
+    let grip = GripView(frame: NSRect(x: 0, y: 0, width: 14, height: 14))
+    private var resize: (scale: CGFloat, from: NSPoint, dir: CGVector, per: CGFloat)?
+    private var pinch: CGFloat?
+    private var hovering = false
+    private func showGrip(_ on: Bool) {
+        let a: CGFloat = on ? 1 : 0
+        guard grip.alphaValue != a else { return }
+        if DrawStyle.reduceMotion { grip.alphaValue = a } else { NSAnimationContext.runAnimationGroup { $0.duration = 0.15; grip.animator().alphaValue = a } }
+    }
+    private func onGrip(_ local: NSPoint) -> Bool { grip.alphaValue > 0.01 && grip.frame.insetBy(dx: -4, dy: -4).contains(local) }
     /// The pill shakes (a task failed or was cancelled); without motion it doesn't.
     func shake() {
         guard !DrawStyle.reduceMotion else { return }
@@ -366,8 +407,8 @@ final class PillView: GlassView {
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
-    override func mouseEntered(with e: NSEvent) { Out.event("pill_hover", ["on": true]) }
-    override func mouseExited(with e: NSEvent) { Out.event("pill_hover", ["on": false]) }
+    override func mouseEntered(with e: NSEvent) { hovering = true; showGrip(true); Out.event("pill_hover", ["on": true]) }
+    override func mouseExited(with e: NSEvent) { hovering = false; if resize == nil { showGrip(false) }; Out.event("pill_hover", ["on": false]) }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -379,6 +420,8 @@ final class PillView: GlassView {
         effect.addSubview(orb)
         effect.addSubview(wave)
         effect.addSubview(label)
+        grip.alphaValue = 0
+        addSubview(grip)
     }
     required init?(coder: NSCoder) { nil }
 
@@ -429,11 +472,18 @@ final class PillView: GlassView {
         }
         let labelEnd = buttons.isEmpty ? g.width - 13 * k : right - 4
         label.frame = NSRect(x: x, y: (g.height - lh) / 2, width: max(0, labelEnd - x), height: lh)
+        // The knob sits on the lower corner away from where the pill is pinned: it grows that way.
+        let gr = glassRect, s = grip.frame.width, toRight = Pill.shared.growsRight
+        let c = NSPoint(x: toRight ? gr.maxX - 3 : gr.minX + 3, y: gr.minY + 3)
+        grip.frame = NSRect(x: c.x - s / 2, y: c.y - s / 2, width: s, height: s)
+        let d = CGVector(dx: c.x - gr.midX, dy: c.y - gr.midY), n = max(1, hypot(d.dx, d.dy))
+        grip.dir = CGVector(dx: d.dx / n, dy: d.dy / n)
     }
 
     // Clicks only count on the glass; the transparent margin passes them through.
     override func hitTest(_ p: NSPoint) -> NSView? {
         let local = convert(p, from: superview)
+        if onGrip(local) { return self }
         let rr = glassRect.height / 2
         guard NSBezierPath(roundedRect: glassRect, xRadius: rr, yRadius: rr).contains(local) else { return nil }
         for b in buttons where !b.isHidden {
@@ -447,6 +497,13 @@ final class PillView: GlassView {
     override func mouseDown(with e: NSEvent) {
         downAt = NSEvent.mouseLocation; dragged = false; longFired = false
         longTimer?.cancel()
+        // The knob, or Option held: this press resizes (never a click, a long press or a move).
+        if onGrip(convert(e.locationInWindow, from: nil)) || e.modifierFlags.contains(.option) {
+            let g = glassRect
+            resize = (Pill.scale, NSEvent.mouseLocation, grip.dir, max(40, hypot(g.width, g.height)))
+            showGrip(true)
+            return
+        }
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.downAt != nil, !self.dragged else { return }
             self.longFired = true; self.singleClick?.cancel()
@@ -456,9 +513,16 @@ final class PillView: GlassView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
     override func mouseDragged(with e: NSEvent) {
+        if let r = resize {
+            let now = NSEvent.mouseLocation
+            let along = (now.x - r.from.x) * r.dir.dx + (now.y - r.from.y) * r.dir.dy
+            Pill.shared.userScale(r.scale * (1 + along / r.per), final: false)
+            return
+        }
         guard let start = downAt, let w = window else { return }
         let now = NSEvent.mouseLocation
         if !dragged && hypot(now.x - start.x, now.y - start.y) < 3 { return }
+        if !dragged { showGrip(false) }
         dragged = true; longTimer?.cancel()
         w.setFrameOrigin(NSPoint(x: w.frame.origin.x + now.x - start.x, y: w.frame.origin.y + now.y - start.y))
         downAt = now
@@ -467,12 +531,26 @@ final class PillView: GlassView {
     override func mouseUp(with e: NSEvent) {
         longTimer?.cancel()
         defer { downAt = nil }
-        if dragged { Pill.shared.snapToEdge(); return }
+        if resize != nil {
+            resize = nil
+            Pill.shared.userScale(Pill.scale, final: true)
+            if !hovering { showGrip(false) }
+            return
+        }
+        if dragged { Pill.shared.dropped(); if hovering { showGrip(true) }; return }
         if longFired { return }
         if e.clickCount >= 2 { singleClick?.cancel(); Out.event("pill_click", ["button": "double"]); return }
         let w = DispatchWorkItem { Out.event("pill_click", ["button": "left"]) }
         singleClick = w
         DispatchQueue.main.asyncAfter(deadline: .now() + min(0.35, NSEvent.doubleClickInterval), execute: w)
+    }
+    // A pinch on a trackpad over the pill.
+    override func magnify(with e: NSEvent) {
+        if e.phase == .began || pinch == nil { pinch = Pill.scale }
+        pinch = (pinch ?? Pill.scale) * (1 + e.magnification)
+        let end = e.phase == .ended || e.phase == .cancelled
+        Pill.shared.userScale(pinch ?? Pill.scale, final: end)
+        if end { pinch = nil }
     }
     override func rightMouseDown(with e: NSEvent) {
         Out.event("pill_click", ["button": "right"])
@@ -576,7 +654,14 @@ final class Pill {
                    "orb": [Double(view.orb.frame.width), Double(view.orb.frame.height)], "label": [Double(view.label.frame.width), Double(view.label.frame.height)],
                    "wave": [Double(view.wave.frame.width), Double(view.wave.frame.height)], "buttons": view.buttons.map { [Double($0.frame.width), Double($0.frame.height)] },
                    "bubble_visible": bubblePanel.isVisible, "bubble": [Double(bubblePanel.frame.width), Double(bubblePanel.frame.height)],
-                   "origin": [Double(panel.frame.minX), Double(panel.frame.minY)]]
+                   "origin": [Double(panel.frame.minX), Double(panel.frame.minY)],
+                   // Where it is going (not where an animation has got to), in top-left global points as the page uses.
+                   "glass": Self.topLeft(shownFrame.insetBy(dx: GlassView.pad, dy: GlassView.pad)),
+                   "bubble_glass": bubblePanel.isVisible ? Self.topLeft(bubbleFrame(for: shownFrame).insetBy(dx: GlassView.pad, dy: GlassView.pad)) as Any : NSNull(),
+                   "align": growsRight ? "left" : "right", "dodging": dodge != nil, "avoid": avoid.map { Self.topLeft($0) },
+                   "display": Self.key(screen(at: NSPoint(x: shownFrame.midX, y: shownFrame.midY))), "home_display": homeDisplay as Any? ?? NSNull(),
+                   "main_display": NSScreen.screens.first.map(Self.key) ?? "", "snap": Self.snapEdges,
+                   "visible_frame": Self.topLeft(screen(at: NSPoint(x: shownFrame.midX, y: shownFrame.midY)).visibleFrame)]
         }
         return out
     }
@@ -628,11 +713,11 @@ final class Pill {
     static var dwellMs = 0
     static var highContrast = false
     /// Re-lays the pill out after a size change.
-    func refresh() {
+    func refresh(animated: Bool = true) {
         DispatchQueue.main.async { [self] in
             guard built else { return }
             view.setActions(view.buttons.map { ["id": $0.actionID, "title": $0.title] })
-            apply(animated: true)
+            apply(animated: animated)
             // A bubble on screen is drawn again at the new text size.
             if bubblePanel.isVisible, !bubble.text.stringValue.isEmpty {
                 let size = bubble.glassSize(for: bubble.text.stringValue), pad = GlassView.pad
@@ -643,6 +728,12 @@ final class Pill {
         }
     }
     static let margin: CGFloat = 16
+    /// Let go within this far of a screen's side (or top or bottom) and the button goes to it.
+    static let snapDistance: CGFloat = 24
+    /// settings {pill_snap: true}: every drop goes to the nearer side of the screen (as before 0.17).
+    static var snapEdges = false
+    /// How far the button keeps from what Tact is about to act on.
+    static let avoidGap: CGFloat = 10
 
     // AppKit objects are created on the main thread, on first use (build()).
     private lazy var panel = PillPanel()
@@ -656,7 +747,7 @@ final class Pill {
     var models: [(id: String, label: String)] = []
     var model = ""
     var muted = false
-    /// Snapped to the left edge: the glass grows to the right from its left end.
+    /// Pinned at its left end (it sits in the left half of its screen): the glass grows to the right.
     private var alignLeft = false
     /// Fastest speed is on in the app: the menu shows a check mark and the text a ⚡ sign.
     var fastMode = false
@@ -667,8 +758,23 @@ final class Pill {
     private var listening = false
     private static let posFile = Root.dir.appendingPathComponent("pill.json")
 
-    /// Bottom-right corner of the glass, in Cocoa global coordinates.
+    /// Where the user put it: the pinned bottom corner of the glass (bottom-right, or bottom-left when
+    /// alignLeft), in Cocoa global coordinates.
     private var anchor = NSPoint.zero
+    /// The spot the user chose on each display (by display UUID), relative to that display: {edge, x, y}.
+    private var spots: [String: [String: Any]] = [:]
+    /// The display it was last put on. While that display is gone it waits on the main display.
+    private var homeDisplay: String?
+    /// What Tact is about to act on (pill_avoid), Cocoa global; while set, the button keeps off it.
+    private var avoid: [NSRect] = []
+    /// Where it stands aside meanwhile (nil: at home).
+    private var dodge: (anchor: NSPoint, left: Bool)?
+    /// The frame it was last given (an animation may still be on its way there).
+    private var shownFrame = NSRect.zero
+    /// When the last move's animation ends.
+    private var settledAt = Date.distantPast
+    /// The glass grows to the right (pinned at its left end), wherever it stands now.
+    var growsRight: Bool { dodge?.left ?? alignLeft }
 
     private func build() {
         guard !built else { return }
@@ -676,54 +782,181 @@ final class Pill {
         panel.contentView = view
         bubblePanel.contentView = bubble
         bubblePanel.ignoresMouseEvents = false
-        anchor = loadPosition() ?? defaultAnchor()
-        // Tests put their own button somewhere else, so it never sits on top of the user's.
-        if let at = ProcessInfo.processInfo.environment["ANTDRIVE_PILL_AT"]?.split(separator: ",").compactMap({ Double($0) }), at.count == 2 { anchor = NSPoint(x: at[0], y: at[1]) }
+        restore()
         apply(animated: false)
-        // A display was unplugged or turned off: bring the pill back onto a screen that exists.
+        // A display was plugged in, unplugged or rearranged: back to the spot kept for the display it
+        // was put on if that display is here, else onto the main display, always on a screen.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            if !self.onScreen(self.anchor) { self.anchor = self.defaultAnchor(); self.apply(animated: false) }
+            self.restore(); self.dodge = nil; self.apply(animated: false)
         }
     }
 
-    private func onScreen(_ p: NSPoint) -> Bool {
-        NSScreen.screens.contains { $0.frame.insetBy(dx: -1, dy: -1).contains(NSPoint(x: p.x - 10, y: p.y + 10)) }
+    // MARK: places (main thread)
+
+    /// Top-left global points (the page's, AX's) <-> Cocoa global (bottom-left of the main display).
+    private static var mainHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
+    static func cocoa(_ r: CGRect) -> NSRect { NSRect(x: r.minX, y: mainHeight - r.minY - r.height, width: r.width, height: r.height) }
+    static func topLeft(_ r: NSRect) -> [Double] { [Double(r.minX), Double(mainHeight - r.maxY), Double(r.width), Double(r.height)] }
+    /// A display's lasting name (it survives reboots and replugging).
+    static func key(_ s: NSScreen) -> String {
+        guard let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let u = CGDisplayCreateUUIDFromDisplayID(n.uint32Value)?.takeRetainedValue(),
+              let str = CFUUIDCreateString(nil, u) else { return "main" }
+        return str as String
     }
+    private func screen(at p: NSPoint) -> NSScreen {
+        NSScreen.screens.first { $0.frame.contains(p) } ?? NSScreen.screens.first ?? NSScreen.main ?? NSScreen()
+    }
+    /// A point just inside the glass at this anchor, to tell which display it is on.
+    private func inside(_ a: NSPoint, left: Bool) -> NSPoint { NSPoint(x: left ? a.x + 1 : a.x - 1, y: a.y + 1) }
 
     private func defaultAnchor() -> NSPoint {
         let s = NSScreen.screens.first?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         return NSPoint(x: s.maxX - Self.margin, y: s.minY + Self.margin)
     }
 
-    private func loadPosition() -> NSPoint? {
-        guard let d = try? Data(contentsOf: Self.posFile),
-              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Double],
-              let r = o["right"] ?? o["left"], let b = o["bottom"] else { return nil }
-        alignLeft = o["left"] != nil
-        let p = NSPoint(x: r, y: b)
-        return onScreen(p) ? p : nil // only if that spot is still on a screen (displays come and go)
+    /// An anchor moved so the idle button lies wholly on the display it is on (the main one if none).
+    private func onScreen(_ a: NSPoint, left: Bool) -> NSPoint {
+        let v = screen(at: inside(a, left: left)).visibleFrame, h = Self.height
+        let x = left ? min(max(a.x, v.minX), v.maxX - h) : min(max(a.x, v.minX + h), v.maxX)
+        return NSPoint(x: x, y: min(max(a.y, v.minY), v.maxY - h))
+    }
+
+    /// Reads pill.json: {display, displays: {uuid: {edge, x, y}}}; the older {right|left, bottom} too.
+    private func restore() {
+        if let at = ProcessInfo.processInfo.environment["ANTDRIVE_PILL_AT"]?.split(separator: ",").compactMap({ Double($0) }), at.count == 2 {
+            // Tests put their own button somewhere else, so it never sits on top of the user's.
+            anchor = NSPoint(x: at[0], y: at[1]); alignLeft = false; return
+        }
+        let st = (try? Data(contentsOf: Self.posFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        spots = st["displays"] as? [String: [String: Any]] ?? [:]
+        homeDisplay = st["display"] as? String
+        func put(_ s: NSScreen, _ e: [String: Any]?) -> Bool {
+            guard let e, let x = (e["x"] as? NSNumber)?.doubleValue, let y = (e["y"] as? NSNumber)?.doubleValue else { return false }
+            let f = s.frame, left = (e["edge"] as? String) == "left"
+            alignLeft = left; anchor = onScreen(NSPoint(x: left ? f.minX + x : f.maxX - x, y: f.minY + y), left: left)
+            return true
+        }
+        if let h = homeDisplay, let s = NSScreen.screens.first(where: { Self.key($0) == h }), put(s, spots[h]) { return }
+        if let m = NSScreen.screens.first, put(m, spots[Self.key(m)]) { return }
+        if let r = ((st["right"] ?? st["left"]) as? NSNumber)?.doubleValue, let b = (st["bottom"] as? NSNumber)?.doubleValue {
+            let p = NSPoint(x: r, y: b), left = st["left"] != nil
+            if NSScreen.screens.contains(where: { $0.frame.contains(inside(p, left: left)) }) { alignLeft = left; anchor = onScreen(p, left: left); return }
+        }
+        alignLeft = false; anchor = defaultAnchor()
     }
 
     func savePosition() {
-        let pad = GlassView.pad
-        anchor = NSPoint(x: alignLeft ? panel.frame.minX + pad : panel.frame.maxX - pad, y: panel.frame.minY + pad)
+        let s = screen(at: inside(anchor, left: alignLeft)), f = s.frame, k = Self.key(s)
+        spots[k] = ["edge": alignLeft ? "left" : "right", "x": Double(alignLeft ? anchor.x - f.minX : f.maxX - anchor.x), "y": Double(anchor.y - f.minY)]
+        homeDisplay = k
         try? FileManager.default.createDirectory(at: Self.posFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let d = try? JSONSerialization.data(withJSONObject: [alignLeft ? "left" : "right": anchor.x, "bottom": anchor.y]) { try? d.write(to: Self.posFile) }
-        Out.event("pill_moved", [alignLeft ? "left" : "right": anchor.x, "bottom": anchor.y])
+        if let d = try? JSONSerialization.data(withJSONObject: ["display": k, "displays": spots], options: [.sortedKeys]) { try? d.write(to: Self.posFile) }
+        Out.event("pill_moved", [alignLeft ? "left" : "right": anchor.x, "bottom": anchor.y, "display": k])
     }
-    /// After a drag: to the nearer side of the screen it was dropped on, kept inside it top to bottom.
-    func snapToEdge() {
-        let pad = GlassView.pad
-        let glass = panel.frame.insetBy(dx: pad, dy: pad)
-        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: glass.midX, y: glass.midY)) } ?? NSScreen.main ?? NSScreen.screens[0]
-        let v = screen.visibleFrame
-        alignLeft = glass.midX < v.midX
-        let y = min(max(glass.minY, v.minY + Self.margin), v.maxY - Self.margin - Self.height)
-        anchor = NSPoint(x: alignLeft ? v.minX + Self.margin : v.maxX - Self.margin, y: y)
-        apply(animated: !DrawStyle.reduceMotion)
+
+    /// The user let go of it after a drag (or pill {drop_at}): it stays where it was let go, on that
+    /// display, unless it was let go within snapDistance of a side (or snapping is on).
+    func dropped() { settle(glass: panel.frame.insetBy(dx: GlassView.pad, dy: GlassView.pad)) }
+    private func settle(glass g: NSRect) {
+        let v = screen(at: NSPoint(x: g.midX, y: g.midY)).visibleFrame
+        alignLeft = g.midX < v.midX // pinned at the nearer side, so it grows toward the middle
+        var x = alignLeft ? g.minX : g.maxX, y = g.minY
+        let side = alignLeft ? g.minX - v.minX : v.maxX - g.maxX
+        if Self.snapEdges || side < Self.snapDistance { x = alignLeft ? v.minX + Self.margin : v.maxX - Self.margin }
+        if g.minY - v.minY < Self.snapDistance { y = v.minY + Self.margin }
+        else if v.maxY - g.maxY < Self.snapDistance { y = v.maxY - Self.margin - Self.height }
+        anchor = onScreen(NSPoint(x: x, y: y), left: alignLeft)
+        avoid = []; dodge = nil // where the user puts it is where it goes
+        apply(animated: true)
         savePosition()
+    }
+
+    /// A size set by hand (the knob, Option-drag, a pinch, or pill {user_scale}): in 5% steps, within
+    /// Pill.scaleRange. `final`: the gesture ended; the page is told, so its slider follows.
+    func userScale(_ s: CGFloat, final: Bool) {
+        let q = (min(max(s, Self.scaleRange.lowerBound), Self.scaleRange.upperBound) * 20).rounded() / 20
+        if q != Self.scale { Self.scale = q; refresh(animated: false) }
+        if final { Out.event("pill_resized", ["scale": Double(Self.scale)]) }
+    }
+
+    /// The panel's frame for the glass pinned at `a`, moved onto its display if the words make it run off.
+    private func frameFor(_ a: NSPoint, left: Bool, collapsed: Bool) -> NSRect {
+        let pad = GlassView.pad, gw = view.glassWidth(collapsed: collapsed)
+        var f = NSRect(x: left ? a.x - pad : a.x - gw - pad, y: a.y - pad, width: gw + 2 * pad, height: Self.height + 2 * pad)
+        let v = screen(at: inside(a, left: left)).visibleFrame, g = f.insetBy(dx: pad, dy: pad)
+        if g.maxX > v.maxX { f.origin.x -= g.maxX - v.maxX }
+        if g.minX < v.minX { f.origin.x += v.minX - g.minX }
+        if g.maxY > v.maxY { f.origin.y -= g.maxY - v.maxY }
+        if g.minY < v.minY { f.origin.y += v.minY - g.minY }
+        return f
+    }
+
+    /// Where the bubble goes for a pill at `f`: just above it on the side it is pinned to, or just
+    /// below when there is no room above; kept on the display.
+    private func bubbleFrame(for f: NSRect, left: Bool? = nil) -> NSRect {
+        let b = bubblePanel.frame.size, pad = GlassView.pad
+        let v = screen(at: NSPoint(x: f.midX, y: f.midY)).visibleFrame
+        var x = (left ?? growsRight) ? f.minX : f.maxX - b.width, y = f.maxY - 2 * pad + 6
+        if y + b.height - pad > v.maxY { y = f.minY + 2 * pad - 6 - b.height }
+        x = min(max(x, v.minX - pad), v.maxX - b.width + pad)
+        return NSRect(origin: NSPoint(x: x, y: y), size: b)
+    }
+
+    /// Whether the button at `f` (and its bubble, if one shows) would cover what Tact acts on.
+    private func covers(_ f: NSRect, left: Bool) -> Bool {
+        guard !avoid.isEmpty else { return false }
+        let pad = GlassView.pad
+        var mine = f.insetBy(dx: pad, dy: pad)
+        if bubblePanel.isVisible { mine = mine.union(bubbleFrame(for: f, left: left).insetBy(dx: pad, dy: pad)) }
+        return avoid.contains { $0.insetBy(dx: -Self.avoidGap, dy: -Self.avoidGap).intersects(mine) }
+    }
+
+    /// The nearest place that covers none of it: just below, above, left or right of it, else the
+    /// other side of the display or one of its corners. nil if nowhere on the display is clear.
+    private func findDodge(collapsed: Bool) -> (anchor: NSPoint, left: Bool)? {
+        let home = frameFor(anchor, left: alignLeft, collapsed: collapsed)
+        let v = screen(at: inside(anchor, left: alignLeft)).visibleFrame
+        let t = avoid.reduce(NSRect.null) { $0.union($1) }.insetBy(dx: -Self.avoidGap - 2, dy: -Self.avoidGap - 2)
+        var mine = home.insetBy(dx: GlassView.pad, dy: GlassView.pad)
+        if bubblePanel.isVisible { mine = mine.union(bubbleFrame(for: home, left: alignLeft).insetBy(dx: GlassView.pad, dy: GlassView.pad)) }
+        var best: (anchor: NSPoint, left: Bool, d: CGFloat)?
+        func consider(_ a: NSPoint, _ left: Bool) {
+            guard v.contains(inside(a, left: left)) else { return }
+            let f = frameFor(a, left: left, collapsed: collapsed)
+            guard !covers(f, left: left) else { return }
+            let d = hypot(f.midX - home.midX, f.midY - home.midY)
+            if best == nil || d < best!.d { best = (a, left, d) }
+        }
+        let l = alignLeft
+        consider(NSPoint(x: anchor.x, y: anchor.y + t.minY - mine.maxY), l)  // below it
+        consider(NSPoint(x: anchor.x, y: anchor.y + t.maxY - mine.minY), l)  // above it
+        consider(NSPoint(x: anchor.x + t.minX - mine.maxX, y: anchor.y), l)  // to its left
+        consider(NSPoint(x: anchor.x + t.maxX - mine.minX, y: anchor.y), l)  // to its right
+        let m = Self.margin
+        for (x, left) in [(v.maxX - m, false), (v.minX + m, true)] {
+            for y in [anchor.y, v.minY + m, v.maxY - m - Self.height] { consider(NSPoint(x: x, y: y), left) }
+        }
+        return best.map { ($0.anchor, $0.left) }
+    }
+
+    /// pill_avoid: keep off these (top-left global points); none: back home. Replies once it is there.
+    func avoid(_ frames: [CGRect]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        DispatchQueue.main.sync { [self] in
+            build()
+            avoid = frames.filter { $0.width > 0 && $0.height > 0 }.map(Self.cocoa)
+            if avoid.isEmpty { dodge = nil }
+            // A hidden button ("Hide to the menu bar") stays hidden; it is placed when it shows.
+            if panel.isVisible { apply(animated: true) }
+            out = ["dodging": dodge != nil, "glass": Self.topLeft(shownFrame.insetBy(dx: GlassView.pad, dy: GlassView.pad))]
+        }
+        // The click must not land on the button on its way: answer when it has got there.
+        let wait = settledAt.timeIntervalSinceNow
+        if wait > 0 { Thread.sleep(forTimeInterval: min(wait + 0.02, 0.5)) }
+        return out
     }
 
     // MARK: commands (any thread)
@@ -732,6 +965,14 @@ final class Pill {
         DispatchQueue.main.async { [self] in
             build()
             if let v = a["visible"] as? Bool, !v { panel.orderOut(nil); bubblePanel.orderOut(nil); return }
+            // What a drag and a resize by hand do, for tests and for asking ("move your button to the top left"):
+            // drop_at [x, y] (top-left global points of the glass's middle), user_scale.
+            if let p = a["drop_at"] as? [NSNumber], p.count == 2 {
+                if !panel.isVisible { apply(animated: false) }
+                let g = shownFrame.insetBy(dx: GlassView.pad, dy: GlassView.pad), c = Self.cocoa(CGRect(x: p[0].doubleValue, y: p[1].doubleValue, width: 0, height: 0)).origin
+                settle(glass: NSRect(x: c.x - g.width / 2, y: c.y - g.height / 2, width: g.width, height: g.height))
+            }
+            if let u = (a["user_scale"] as? NSNumber)?.doubleValue { userScale(CGFloat(u), final: true) }
             if let g = a["guide"] as? Bool { guideMode = g }
             if let s = a["state"] as? String { setState(s) }
             if let f = a["fast"] as? Bool { fastMode = f }
@@ -802,18 +1043,35 @@ final class Pill {
 
     private func apply(animated: Bool) {
         let collapsed = state == "idle" || (view.label.stringValue.isEmpty && !listening)
-        let pad = GlassView.pad
-        let gw = view.glassWidth(collapsed: collapsed)
-        let frame = NSRect(x: alignLeft ? anchor.x - pad : anchor.x - gw - pad, y: anchor.y - pad, width: gw + 2 * pad, height: Self.height + 2 * pad)
+        // Moves and growth are motion: none when the person asked macOS to reduce it.
+        let animated = animated && !DrawStyle.reduceMotion
+        // At home, unless that covers what Tact is about to act on; a place aside, once found, is kept
+        // while it stays clear (no hopping about from step to step).
+        var frame = frameFor(anchor, left: alignLeft, collapsed: collapsed)
+        if avoid.isEmpty { dodge = nil }
+        else {
+            if let d = dodge {
+                let f = frameFor(d.anchor, left: d.left, collapsed: collapsed)
+                if covers(f, left: d.left) { dodge = nil } else { frame = f }
+            }
+            if dodge == nil, covers(frame, left: alignLeft), let d = findDodge(collapsed: collapsed) {
+                dodge = d; frame = frameFor(d.anchor, left: d.left, collapsed: collapsed)
+            }
+        }
+        let moved = frame.origin != shownFrame.origin
+        shownFrame = frame
+        view.needsLayout = true // (the knob changes corners with the side it is pinned to)
         if !panel.isVisible { panel.setFrame(frame, display: true); panel.orderFrontRegardless() }
-        if animated {
+        if animated && panel.frame != frame {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1.08) // slight overshoot
+                ctx.duration = moved ? 0.18 : 0.22
+                ctx.timingFunction = moved ? CAMediaTimingFunction(name: .easeInEaseOut)
+                    : CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1.08) // slight overshoot
                 ctx.allowsImplicitAnimation = true
                 panel.animator().setFrame(frame, display: true)
                 view.layoutSubtreeIfNeeded()
             }
+            settledAt = Date().addingTimeInterval(moved ? 0.18 : 0.22)
         } else {
             panel.setFrame(frame, display: true)
         }
@@ -826,9 +1084,10 @@ final class Pill {
         let size = bubble.glassSize(for: s)
         let pad = GlassView.pad
         bubblePanel.setContentSize(NSSize(width: size.width + 2 * pad, height: size.height + 2 * pad))
-        followBubble()
         bubble.needsLayout = true
         if !bubblePanel.isVisible { bubblePanel.alphaValue = 0; bubblePanel.orderFrontRegardless() }
+        // A bubble can cover what Tact is about to act on: the two stand aside together.
+        if !avoid.isEmpty { apply(animated: true) } else { followBubble() }
         NSAnimationContext.runAnimationGroup { $0.duration = 0.18; bubblePanel.animator().alphaValue = 1 }
         if let ms, ms > 0 {
             let w = DispatchWorkItem { [weak self] in self?.hideBubble() }
@@ -847,10 +1106,8 @@ final class Pill {
         })
     }
 
-    /// Keeps the bubble right-aligned just above the pill.
+    /// Keeps the bubble just above the pill (below it at a display's top), on the side it is pinned to.
     func followBubble(target: NSRect? = nil) {
-        let f = target ?? panel.frame
-        let b = bubblePanel.frame
-        bubblePanel.setFrameOrigin(NSPoint(x: alignLeft ? f.minX : f.maxX - b.width, y: f.maxY - 2 * GlassView.pad + 6))
+        bubblePanel.setFrameOrigin(bubbleFrame(for: target ?? panel.frame).origin)
     }
 }
