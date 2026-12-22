@@ -3567,7 +3567,7 @@ const agent = {
     }
     else if (a.action === "type" && !a.element && (a.text ?? "").length <= 60 && !/\n/.test(a.text ?? "")) this.lastTarget = a.text;
     else if (a.action === "key" && !/backspace|delete/i.test(a.text ?? "") && !NAV_KEY.test(a.text ?? "")) this.lastTarget = null;
-    if (webStep(bound)) return this.runWeb(bound, planObs, m);
+    if (webStep(bound)) return !risk && talkHold && await this.waitHands(null) ? HELD_RESULT : this.runWeb(bound, planObs, m); // (held too)
     overlay.ring(targetFrame(bound));
     // Drags, strokes and clicks at a spot: compare the pixels there before and after, so "nothing
     // happened" (a missed tool, a canvas that ignored it) shows up without asking the model.
