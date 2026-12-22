@@ -107,6 +107,10 @@ enum AX {
             if let doc = attr(win, "AXDocument").flatMap(asString), let u = URL(string: doc), u.isFileURL {
                 window?["path"] = u.path
             }
+            // A dialog in front, or a sheet over the window (Save, Replace, an alert): "modal" says
+            // which, so a wait can tell a question that came up from a page that only changed.
+            if ["AXDialog", "AXSystemDialog"].contains(attr(win, "AXSubrole").flatMap(asString) ?? "") { window?["modal"] = "dialog" }
+            else if role(win) == "AXSheet" || children(win).contains(where: { role($0) == "AXSheet" }) { window?["modal"] = "sheet" }
             walk(win, clip: winFrame, into: &found, texts: &texts)
         }
         // Menu bar, one level: lets the model use menus by name.
@@ -134,6 +138,7 @@ enum AX {
             for w in (attr(app, "AXWindows") as? [AXUIElement] ?? []) where !CFEqual(w, fw) {
                 let sub = attr(w, "AXSubrole").flatMap(asString) ?? ""
                 guard ["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(sub) else { continue }
+                if sub != "AXFloatingWindow", window != nil, window?["modal"] == nil { window?["modal"] = "dialog" }
                 let wf = frame(attr(w, "AXPosition"), attr(w, "AXSize"))
                 walk(w, clip: wf, into: &found, texts: &texts)
             }

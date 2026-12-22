@@ -606,21 +606,38 @@ function seenLines(obs) {
   return obs.seen.filter((w) => { const n = normName(w.text); return n.length >= 1 && !have.has(n); }).slice(0, 70);
 }
 
+// A step planned on an older look, run after a newer one (a check looked again in between): its
+// control is found again by role and name. A name shown more than once, or no name at all, counts
+// only for the one control at the same place, and only if no other is there too. Gone or ambiguous:
+// { stale } (why, for "So far"): the step is refused and planned again from the new screen, never
+// clicked where the control used to be.
 function remapElement(id, planObs) {
-  if (!id || !planObs || lastObs?.frame_id === planObs.frame_id) return { element: id };
+  if (!id || !planObs || !lastObs || lastObs.frame_id === planObs.frame_id) return { element: id };
   const old = planObs.elements.find((e) => e.id === id);
   if (!old) return { element: id };
-  const cands = lastObs.elements.filter((e) => e.role === old.role && e.label === old.label);
-  if (cands.length) {
-    const c = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];
-    const [ox, oy] = c(old.frame);
-    cands.sort((a, b) => Math.hypot(...c(a.frame).map((v, i) => v - [ox, oy][i])) -
-                         Math.hypot(...c(b.frame).map((v, i) => v - [ox, oy][i])));
-    return { element: cands[0].id };
+  // Its name: the label, or for an unlabeled row or cell its value (Finder keeps a file's name there).
+  const nameOf = (e) => e.label ? `l\0${e.label}` : /^(Row|Cell)$/.test(e.role) && e.value != null && e.value !== "" ? `v\0${e.value}` : "";
+  const cands = (lastObs.elements ?? []).filter((e) => e.role === old.role && nameOf(e) === nameOf(old));
+  if (nameOf(old) && cands.length === 1) return { element: cands[0].id };
+  // At the same place: each one's middle inside the other's frame (give or take 4 pt).
+  const mid = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];
+  const same = (e) => Array.isArray(e.frame) && Array.isArray(old.frame) && [0, 1].every((i) =>
+    Math.abs(mid(e.frame)[i] - mid(old.frame)[i]) <= Math.max(4, Math.min(e.frame[i + 2], old.frame[i + 2]) / 2));
+  let near = cands.filter(same);
+  if (near.length > 1 && old.value != null) near = near.filter((e) => e.value === old.value);
+  if (near.length === 1) return { element: near[0].id };
+  // (screen text, masked: it goes into "So far" and the log; the label only, never a field's value)
+  const name = old.label ? `"${maskSecrets(old.label).slice(0, 40)}"` : `the unlabeled ${old.role}`;
+  return { stale: cands.length ? `${name} is on the screen ${cands.length} times now, and none is where it was` : `${name} is no longer on the screen` };
+}
+// The same, for both of a step's targets: why it can't run on the screen there is now, or null.
+function staleTarget(a, planObs) {
+  for (const id of [a.element, a.start_element]) {
+    if (!id || /^s\d+$/.test(id)) continue; // (lines read from the pixels: aimed at as before)
+    const r = remapElement(id, planObs);
+    if (r.stale) return r.stale;
   }
-  // Not found by label: click where it was (screen points -> image px for the helper).
-  const [x, y] = [old.frame[0] + old.frame[2] / 2, old.frame[1] + old.frame[3] / 2];
-  return { coordinate: [Math.round((x - imgOrigin[0]) / toScreen), Math.round((y - imgOrigin[1]) / toScreen)] };
+  return null;
 }
 
 let lastZoom = null; // { origin: [x, y] screen pt, to_screen, width, height, region }
@@ -631,12 +648,17 @@ function bindAction(a, planObs) {
   const sw = (id) => /^s\d+$/.test(id ?? "") ? planObs?.seen?.find((w) => w.id === id) : null;
   const mid = (w) => [w.frame[0] + w.frame[2] / 2, w.frame[1] + w.frame[3] / 2];
   if (sw(a.element)) { delete out.element; out.point = mid(sw(a.element)); out.target_label = sw(a.element).text; pixelsMatter = true; }
-  else if (a.element) { delete out.element; Object.assign(out, remapElement(a.element, planObs)); }
+  else if (a.element) {
+    delete out.element;
+    const r = remapElement(a.element, planObs);
+    if (r.stale) return { stale: r.stale };
+    out.element = r.element;
+  }
   if (sw(a.start_element)) { delete out.start_element; out.start_point = mid(sw(a.start_element)); }
   else if (a.start_element) {
-    delete out.start_element;
     const r = remapElement(a.start_element, planObs);
-    if (r.element) out.start_element = r.element; else out.start_coordinate = r.coordinate;
+    if (r.stale) return { stale: r.stale };
+    out.start_element = r.element;
   }
   // A point picked in a zoomed close-up -> global screen points for the helper.
   const z = (c) => lastZoom && Array.isArray(c) ? [lastZoom.origin[0] + c[0] * lastZoom.to_screen, lastZoom.origin[1] + c[1] * lastZoom.to_screen] : null;
@@ -672,6 +694,44 @@ const isLoad = (a, app) => a.action === "open_url" || a.action === "open_app" ||
   (a.action === "type" && /\n$/.test(a.text ?? "") && BROWSER_APP.test(app ?? ""));
 // Steps after which a request to look can be answered with the new screen's text.
 const changesView = (a) => ["key", "open_url", "open_app"].includes(a.action) || (a.action === "type" && /\n$/.test(a.text ?? ""));
+// Steps that open something (an app, a page, a link, a file): another app may come to the front
+// after them, as expected. el: the element clicked, if any.
+const opensSomething = (a, el = null, app = "") => isLoad(a, app) || a.action === "double_click" ||
+  (a.action === "key" && /^(cmd\+o|cmd\+down|cmd\+(enter|return)|enter|return|space)$/i.test(normKey(String(a.text ?? "")))) ||
+  (a.action === "type" && /\n$/.test(a.text ?? "")) ||
+  (!!el && (/link|dock/i.test(el.role ?? "") || /\b(open|launch|reveal|show in finder|download)\b/i.test(el.label ?? "")));
+// While a step's check is awaited: a different app came to the front though the step opened nothing
+// (a prompt from another app, a window that took over). The check won't show there, so once that app
+// has stayed in front for a moment the wait ends and the plan is made again from it.
+// -> a function of each look: the new app's name once it has stayed, else "".
+const FRONT_SWITCH_MS = 800;
+function frontWatch(before, expected = false, opened = "") {
+  let app = "", since = 0;
+  const same = (x, y) => !!x && !!y && String(x).toLowerCase() === String(y).toLowerCase();
+  return (o) => {
+    const name = o?.app?.name ?? "";
+    if (expected || !before || !name || same(name, before) || same(name, opened)) { app = ""; return ""; }
+    if (name !== app) { app = name; since = now(); return ""; }
+    return now() - since >= FRONT_SWITCH_MS ? name : "";
+  };
+}
+// While a wait_for waits: has the screen clearly moved on from the one the wait started on? Only a
+// different app in front (unless one was just opened), or a dialog or sheet that wasn't there and
+// asks something (a button other than Cancel or Stop: a progress sheet's Cancel is not a question).
+// Other new controls, a new title or a page that keeps loading don't count. -> why, masked, or "".
+const WAIT_SURPRISE_MS = 1500;
+function waitSurprise(base, o, { expectFront = false, opened = "" } = {}) {
+  const app = o?.app?.name ?? "", was = base?.app?.name ?? "";
+  if (app && was && app !== was && !expectFront && app.toLowerCase() !== String(opened ?? "").toLowerCase())
+    return `the front app is now "${maskSecrets(app).slice(0, 60)}"`;
+  const modal = o?.window?.modal; // "dialog" or "sheet" (helpers from this change on; older ones and Windows don't say, so there only the app counts)
+  if (!modal || base?.window?.modal) return "";
+  const had = new Set((base?.elements ?? []).map((e) => `${e.role}\0${e.label}`));
+  const fresh = (o.elements ?? []).filter((e) => e.role === "Button" && e.label && !e.disabled && !had.has(`${e.role}\0${e.label}`));
+  if (!fresh.some((e) => !/^(cancel|stop|pause|hide|skip|abort|run in background)$/i.test(e.label.trim()))) return "";
+  return `a ${modal === "sheet" ? "sheet" : "dialog"} came up with ${fresh.slice(0, 4).map((e) => `"${maskSecrets(e.label).slice(0, 40)}"`).join(", ")}`;
+}
+const frontNote = (app) => `- The front app changed to "${maskSecrets(app).slice(0, 60)}" after that step, without being opened: work from what is on the screen there now.`;
 
 // Typographic quotes, dashes, ellipses and spacing differ between what the model writes and what
 // apps show ("Go to the folder:" vs "Go to the Folder…"): compare a normalized form, and accept a
@@ -2963,7 +3023,7 @@ const agent = {
     for (const st of macro.steps) {
       if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
       let a = { ...st.do };
-      if (a.action === "wait_for") { if (!(await this.waitFor(a)).ok) return false; continue; }
+      if (a.action === "wait_for") { if (!(await this.waitFor(a, { expectFront: !!m.prevAct && opensSomething(m.prevAct), opened: m.openedApp })).ok) return false; continue; }
       if (a.action === "appearance") { if (!setLook(lookOf(a))) return false; m.steps++; continue; }
       if (a.action === "quiet") { goQuiet("you asked me to be quiet"); m.steps++; continue; }
       if (a.action === "files") return false; // never remembered, never replayed
@@ -2986,19 +3046,22 @@ const agent = {
         if (!hit) return false;
         a.element = hit.id;
       }
+      const before = lastObs?.app?.name ?? "", prev = m.prevAct, el = a.element ? lastObs?.elements.find((e) => e.id === a.element) : null;
       const r = await this.runAction(a, lastObs, macro.shown || macro.adapted || st.unjudged ? "shown" : "none", m);
       if (!r.results?.[0]?.ok) return false;
-      if (st.check && !(await this.waitCheck(st.check, a))) return false;
+      const front = frontWatch(before, opensSomething(a, el, before) || (!!prev && opensSomething(prev, null, before)), m.openedApp);
+      if (st.check && !(await this.waitCheck(st.check, a, front))) return false;
     }
     return true;
   },
 
   // Polls the accessibility text until `check` shows (pages load over time).
-  async waitCheck(check, a) {
+  async waitCheck(check, a, front = null) {
     const loads = isLoad(a, lastObs?.app?.name);
     const deadline = now() + (loads ? 8000 : 2500);
     let o = await checkLook(check, lastObs);
     while (!checkPasses(check, o) && now() < deadline && !this.ctrl.signal.aborted) {
+      if (front?.(o)) return false; // another app took the front: don't wait out the clock
       await helper.once("screen_settled", 400);
       o = await checkLook(check, o);
     }
@@ -3038,17 +3101,28 @@ const agent = {
   },
 
   // {"action":"wait_for","text":"Export complete","timeout":60} / "gone":"Loading": watches the
-  // screen's text on the Mac until it is true. No model call while waiting.
-  async waitFor(a) {
+  // screen's text on the Mac until it is true. No model call while waiting, unless the screen
+  // clearly moved on (see waitSurprise) and stayed so for 1.5 s: then it stops early, to plan again.
+  // expectFront: the step before opened something, so another app coming to the front is expected.
+  async waitFor(a, { expectFront = false, opened = "" } = {}) {
     const want = a.text ?? a.check ?? null, gone = a.gone ?? null;
     if (!want && !gone) return { ok: false, error: 'wait_for needs "text" or "gone"' };
     const limit = Math.min(Math.max(Number(a.timeout) || 15, 0.5), 900) * 1000, t0 = now();
     const ok = (o) => (!want || checkPasses(want, o)) && (!gone || !checkPasses(gone, o));
     ui.status(want ? `Waiting for "${String(want).slice(0, 40)}"…` : `Waiting for "${String(gone).slice(0, 40)}" to go…`);
     let o = await checkLook(want, lastObs);
+    const base = o;
+    let seen = "", since = 0;
     while (!ok(o) && now() - t0 < limit && !this.ctrl.signal.aborted && !this.planCtrl?.signal.aborted) {
       await helper.once("screen_settled", now() - t0 > 20000 ? 2000 : 600);
       o = await checkLook(want, o);
+      if (ok(o)) break;
+      const what = waitSurprise(base, o, { expectFront, opened });
+      if (what !== seen) { seen = what; since = now(); continue; }
+      if (what && now() - since >= WAIT_SURPRISE_MS) {
+        const secs = Math.round((now() - t0) / 100) / 10;
+        return { ok: false, secs, changed: true, error: `stopped waiting for ${want ? `"${String(want).slice(0, 60)}"` : `"${String(gone).slice(0, 60)}" to go`} after ${secs} s: ${what}` };
+      }
     }
     const secs = Math.round((now() - t0) / 100) / 10;
     return ok(o) ? { ok: true, secs } : { ok: false, secs, error: `${want ? `"${want}" did not show` : `"${gone}" did not go away`} within ${Math.round(limit / 1000)} s` };
@@ -3128,6 +3202,14 @@ const agent = {
     if (this.guiding) throw new StopTask("Guide mode never clicks or types.");
     const refused = stepRefusal(a, planObs, m?.openedApp);
     if (refused) { await logAction({ refused, action: a.action }); throw new StopTask(refused); }
+    // Its control is gone from the screen there is now, or can't be told apart: planned again, not
+    // clicked where it used to be (and not asked about first).
+    const stale = async (why) => {
+      await logAction({ action: a.action, stale: why });
+      return { results: [{ ok: false, stale: true, error: `${why}, so it was not done; plan again from the screen as it is now` }], stopped: null };
+    };
+    const staleWhy = staleTarget(a, planObs);
+    if (staleWhy) return stale(staleWhy);
     let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task, { opened: m?.openedApp, prev: m?.prevAct }); // after a file was read, naming a site no longer waives the ask
     // Undoing a task the user just approved undoing: the app's own undo key is covered by that OK.
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
@@ -3157,6 +3239,7 @@ const agent = {
       return { results: [{ ok: true, early: true }] };
     }
     const bound = bindAction(a, planObs);
+    if (bound.stale) return stale(bound.stale);
     // What a following Delete / cmd+backspace would act on: the item clicked or type-selected.
     if (/click$/.test(a.action) && a.element) {
       // Finder rows keep the item's name in the value, not the label.
@@ -3548,16 +3631,17 @@ const agent = {
         const settleCheck = async () => {
           const pc = pendingCheck; pendingCheck = null;
           const deadline = now() + 2500;
-          let o = await checkLook(pc.check, planObs);
-          while (!checkPasses(pc.check, o) && now() < deadline && !this.ctrl.signal.aborted) {
+          let o = await checkLook(pc.check, planObs), switched = "";
+          while (!checkPasses(pc.check, o) && now() < deadline && !this.ctrl.signal.aborted && !(switched = pc.front(o))) {
             await helper.once("screen_settled", 300);
             o = await checkLook(pc.check, planObs);
           }
           if (checkPasses(pc.check, o)) return true;
-          checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
+          checkMiss = { changed: !!switched || o.elements_hash !== planObs.elements_hash };
           failed = `after step ${pc.n} (${pc.a.action} ${pc.label || pc.a.text || ""}) expected "${pc.check}" but it is not on screen`;
           failSig = { a: pc.a, what: pc.label || pc.a.text || "", kind: `check ${pc.check}` };
           history.push(`- ${pc.a.action} ${pc.label || pc.a.text || ""}: expected "${pc.check}", not found`);
+          if (switched) history.push(frontNote(switched));
           return false;
         };
         const runStep = async (line) => {
@@ -3647,10 +3731,16 @@ const agent = {
           }
           if (a.action === "wait_for") {
             const t0 = now();
-            const w = await this.waitFor(a);
+            const w = await this.waitFor(a, { expectFront: !!m.prevAct && opensSomething(m.prevAct, null, planObs.app?.name), opened: m.openedApp });
             m.actMs += now() - t0; m.waits = (m.waits ?? 0) + 1;
-            await logAction({ wait_for: a.text ?? a.gone, ok: w.ok, secs: w.secs });
-            if (!w.ok) { failed = `step ${n} wait_for: ${w.error}`; failSig = { a, what: a.text ?? a.gone ?? "", kind: "wait" }; history.push(`- wait_for FAILED: ${w.error}`); checkMiss = { changed: lastObs.elements_hash !== planObs.elements_hash }; return; }
+            await logAction({ wait_for: a.text ?? a.gone, ok: w.ok, secs: w.secs, ...(w.changed ? { stopped_early: true } : {}) });
+            if (!w.ok) {
+              failed = `step ${n} wait_for: ${w.error}`;
+              // (a wait cut short by a dialog is its own kind of failure: it doesn't count as the same wait timing out)
+              failSig = { a, what: a.text ?? a.gone ?? "", kind: w.changed ? "wait: screen moved on" : "wait" };
+              history.push(w.changed ? `- wait_for STOPPED EARLY: ${w.error}. Read the screen as it is now and decide what to do next.` : `- wait_for FAILED: ${w.error}`);
+              checkMiss = { changed: !!w.changed || lastObs.elements_hash !== planObs.elements_hash }; return;
+            }
             prevChanged = true; prevLoad = false; lastCheckOk = !!(a.text ?? a.check);
             trace.push({ do: a }); history.push(`- wait_for ${JSON.stringify(a.text ?? a.gone)} ok (${w.secs} s)`);
             return;
@@ -3674,13 +3764,19 @@ const agent = {
           // Once this task has read a file, its text could ride out in what comes next (a typed line and
           // Return, an address): from then on steps run the careful way too, and every address asks.
           const planRisk = ((planByExt && !EXT_TRUST()) || m.fileText) && (!header.risk || header.risk === "none") ? "shown" : header.risk;
+          // The app in front before the step, for its check: another app coming to the front after a
+          // step that opened nothing ends the wait early (see frontWatch).
+          const appBefore = lastObs?.app?.name ?? "", prevAct = m.prevAct;
           const r = await this.runAction(act, stepObs, planRisk, m);
+          const actEl = act.element ? stepObs.elements.find((e) => e.id === act.element) : null;
+          const front = frontWatch(appBefore, opensSomething(act, actEl, planObs.app?.name) || (!!prevAct && opensSomething(prevAct, null, planObs.app?.name)), m.openedApp);
           // (screen text, masked: it goes into "So far" and to stepWorked)
           const label = maskSecrets(act.target_label ?? (act.element ? stepObs.elements.find((e) => e.id === act.element)?.label : ""));
           if (!r.results?.[0]?.ok) {
             failed = `step ${n} ${a.action} failed: ${r.results?.[0]?.error ?? r.stopped}`;
             history.push(`- ${a.action} ${label || ""} FAILED: ${r.results?.[0]?.error}`);
             if (!r.stopped) failSig = { a, what: label || (Array.isArray(a.coordinate) ? "" : a.text ?? a.url ?? a.name ?? ""), kind: "act" };
+            if (r.results?.[0]?.stale) checkMiss = { changed: true }; // (the new elements tell what is there now)
             return;
           }
           prevChanged = changesView(a); prevLoad = isLoad(a, planObs.app?.name);
@@ -3695,7 +3791,7 @@ const agent = {
             // Fastest: one quick look; if it isn't there yet, go on and settle it before the next
             // keyboard step or at the end of the chunk.
             const o = await checkLook(line.check, planObs);
-            if (!checkPasses(line.check, o)) { pendingCheck = { check: line.check, n, a, label }; lastCheckOk = false; m.deferred = (m.deferred ?? 0) + 1; }
+            if (!checkPasses(line.check, o)) { pendingCheck = { check: line.check, n, a, label, front }; front(o); lastCheckOk = false; m.deferred = (m.deferred ?? 0) + 1; }
             else lastCheckOk = true;
           } else if (line.check) {
             // Pages load over time: poll the accessibility text (no screenshot, ~60-120 ms a look)
@@ -3703,16 +3799,17 @@ const agent = {
             // (open_url, Return, open_app) gets longer than an in-page click.
             const loads = isLoad(a, planObs.app?.name);
             const deadline = now() + (loads ? 8000 : 2500);
-            let o = await checkLook(line.check, planObs);
-            while (!checkPasses(line.check, o) && now() < deadline && !this.ctrl.signal.aborted) {
+            let o = await checkLook(line.check, planObs), switched = "";
+            while (!checkPasses(line.check, o) && now() < deadline && !this.ctrl.signal.aborted && !(switched = front(o))) {
               await helper.once("screen_settled", 400);
               o = await checkLook(line.check, planObs);
             }
             {
               let worked = false;
               // The screen changed but the check's words aren't there: in a plan with no risk, ask
-              // whether the step worked (see stepWorked) before throwing the plan away.
-              if (!checkPasses(line.check, o) && o.elements_hash !== planObs.elements_hash && (!header.risk || header.risk === "none") &&
+              // whether the step worked (see stepWorked) before throwing the plan away. (Not when
+              // another app took the front: the next plan works from that app.)
+              if (!switched && !checkPasses(line.check, o) && o.elements_hash !== planObs.elements_hash && (!header.risk || header.risk === "none") &&
                   !RISKY_STEP(a) && !this.ctrl.signal.aborted) {
                 const tq = now();
                 const w = await stepWorked(`${a.action} ${label || a.text || ""}`.trim(), line.check, o, this.ctrl.signal).catch(() => null);
@@ -3725,10 +3822,11 @@ const agent = {
               }
               if (!worked && !checkPasses(line.check, o)) {
                 spotMissed(act, stepObs);
-                checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
+                checkMiss = { changed: !!switched || o.elements_hash !== planObs.elements_hash };
                 failed = `after step ${n} (${a.action} ${label || a.text || ""}) expected "${line.check}" but it is not on screen`;
                 failSig = { a, what: label || a.text || "", kind: `check ${line.check}` };
                 history.push(`- ${a.action} ${label || a.text || ""}: expected "${line.check}", not found`);
+                if (switched) history.push(frontNote(switched));
                 return;
               }
             }
