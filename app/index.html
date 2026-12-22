@@ -3255,11 +3255,12 @@ function describeStep(a, obs) {
 const HOLD_MAX_MS = 10000;
 let talkHold = null;  // { since, cap }: the hands are held (see holdHands)
 let heldTotal = 0;    // ms held so far, in all (handsClock)
+let holdCapped = false; // the 10 s ran out: no new hold until this sentence ends (or the task does)
 // A clock that stands still while the hands are held: deadlines of waits and checks use it.
 const handsClock = () => now() - heldTotal - (talkHold ? now() - talkHold.since : 0);
 function holdHands() {
-  if (talkHold || !agent.running && !(heardFast && now() < heardFast.until + NOISE_WAIT_MS)) return;
-  talkHold = { since: now(), cap: setTimeout(() => releaseHands("10 s passed"), HOLD_MAX_MS) };
+  if (talkHold || holdCapped || !agent.running && !(heardFast && now() < heardFast.until + NOISE_WAIT_MS)) return;
+  talkHold = { since: now(), cap: setTimeout(() => { holdCapped = true; releaseHands("10 s passed"); }, HOLD_MAX_MS) };
   setEndpoint(FAST_ENDPOINT_MS);
   ui.status("Listening…"); pushPill();
 }
@@ -3849,7 +3850,7 @@ const agent = {
           saveMacros(); macro = null;
         }
       }
-      if (macro && (!macro.app || macro.app === startApp)) {
+      if (macro && !interrupted && (!macro.app || macro.app === startApp)) {
         m.macro = true; m.shown = !!macro.shown; m.adapted = !!recalled.adapted;
         ui.status(macro.shown ? "Doing it the way you showed me…" : "Doing it the way I did last time…");
         const did = [];
@@ -4405,7 +4406,7 @@ const agent = {
       await helper.call("guard", { armed: false }).catch(() => {});
       await this.unpin();
       chromeOff();
-      this.running = false; releaseHands("the task ended");
+      this.running = false; releaseHands("the task ended"); holdCapped = false;
       pillHome(Math.max(0, (this.marksUntil ?? 0) - Date.now())); this.marksUntil = 0;
       setTimeout(drainQueue, 900);
       if (readStats.n) { m.readMs = Math.round(readStats.ms); m.reads = readStats.n; }
@@ -5815,7 +5816,7 @@ function heardSettle(shown) {
   }, instant ? SETTLE_INSTANT_MS : SETTLE_PLAN_MS);
 }
 // (A sentence that doesn't go on to be taken, see scheduleHeard, lets go of hands held while it was said.)
-helper.on("stt_utterance", (d) => { try { heardSentence(d); } finally { if (!heardTimer) releaseHands("not a correction"); } });
+helper.on("stt_utterance", (d) => { try { heardSentence(d); } finally { holdCapped = false; if (!heardTimer) releaseHands("not a correction"); } });
 function heardSentence({ text }) {
   text = (text || "").trim().replace(/^[,.…\s]+/, "");
   if (!text || !listening) return; // (a sentence finished just as the microphone was closed)
@@ -5902,7 +5903,7 @@ function scheduleHeard(ms) {
   clearTimeout(heardTimer);
   speculate(heardBuf.trim());
   const fast = FAST_VOICE() && ms <= FAST_PLANNED_WAIT_MS;
-  heardTimer = setTimeout(() => { try { heardTaken(fast); } finally { releaseHands("the sentence was taken"); } }, ms);
+  heardTimer = setTimeout(() => { try { heardTaken(fast); } finally { holdCapped = false; releaseHands("the sentence was taken"); } }, ms);
 }
 // A finished sentence, after heardWait: a task, or mid-task a correction. (Hands held while it was said
 // are let go after: by agent.correct when it is one, else here.)
