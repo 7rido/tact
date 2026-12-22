@@ -1816,7 +1816,7 @@ function normKey(text) {
   return [...mods, parts[parts.length - 1]].join("+");
 }
 // Buttons and boxes of a sign-up: short names only, so a long row or heading that mentions "join" isn't one.
-const SIGNUP_LABEL = /\b(create (an |a |my |your )?(new )?account|register|sign ?up|join|i agree|agree|accept|get started)\b/i;
+// (SIGNUP_LABEL: the sign-up words, defined with the click rules above.)
 const TERMS_LABEL = /\b(agree|terms|consent|accept|privacy|polic(y|ies)|marketing|newsletters?|offers|promotions?|subscribe|updates)\b/i;
 const TICK_ROLE = /^(ax)?(checkbox|switch|radiobutton|toggle)$/i;
 const signupLabel = (e) => { const t = String(e?.label ?? "").trim(); return !!t && t.length <= 40 && (SIGNUP_LABEL.test(t) || (TICK_ROLE.test(String(e.role ?? "")) && TERMS_LABEL.test(t))); };

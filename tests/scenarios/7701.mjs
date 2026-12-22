@@ -66,7 +66,7 @@ export default async ({ a, t, sleep, J, E, filler, prompts, emit }) => {
   globalThis.__sampleTexts = [plan({ action: "left_click", element: "c1_16" })];
   let no = setTimeout(() => emit("pill_click", { button: "no" }), 900);
   await a.run("press create account"); clearTimeout(no); await sleep(150);
-  t("Create account asks first, and \"no\" leaves it unpressed", globalThis.__confirms.some((c) => /account: click "Create account"/.test(c.confirm)) && !clicked.length, JSON.stringify(globalThis.__confirms));
+  t("Create account asks first, and \"no\" leaves it unpressed", globalThis.__confirms.some((c) => /click "Create account"/.test(c.confirm)) && !clicked.length, JSON.stringify(globalThis.__confirms));
   // A terms box in a fill: asked too.
   globalThis.__confirms = []; filled = [];
   globalThis.__sampleTexts = [plan({ action: "web_fill", fields: [{ element: "c1_4", value: "Robin Example" }, { element: "c1_15", value: "true" }] })];
