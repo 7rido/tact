@@ -10,7 +10,8 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
     saved = isSaved();
     return { ...o, window: { ...(o.window ?? {}), title: "Example Report", frame: [0, 0, 1200, 800] },
       elements: [E("e1", "Button", "Export"), E("e2", "Button", "Save"), ...filler,
-        E("e15", "StaticText", saved ? "Saved to Reports" : "Example report, not saved yet")] };
+        E("e15", "StaticText", saved ? "Saved to Reports" : "Example report, not saved yet"), E("e16", "TextField", "Status", { value: saved ? "Saved" : "Draft" })],
+      texts: saved ? ["Synced", "12:04"] : ["Not synced"] };
   };
   const GOOD = J({ thought: "click Save", risk: "none" }, { do: { action: "left_click", element: "e2" } }, { end: true, done: true, say: "Saved." });
   const WRONG = J({ thought: "click Export; then it is Saved to Reports", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Saved." });
@@ -42,6 +43,10 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
     ["a8", "done: empty evidence", [GOOD], C.newQuote("")],
     ["a9", "done: a requirement marked unknown", [GOOD], () => newR(true, [req("Saved to Reports"), req("", "unknown", "the copy is backed up")])],
     ["a10", "done: quote from an off-screen file step", [FILES], C.newQuote("example-notes.txt")],
+    ["a11", "done: quote is role and name as the prompt shows them", [GOOD], C.newQuote('StaticText "Saved to Reports"')],
+    ["a12", "done: quote is a name and its value", [GOOD], C.newQuote('TextField "Status" ="Saved"')],
+    ["a13", "done: quote is the prompt's header words", [GOOD], C.newQuote('app Safari, window "Example Report"')],
+    ["a14", "done: quote joins two texts side by side", [GOOD], C.newQuote("Synced · 12:04")],
     // (b) claimed done, but the screen shows it isn't
     ["b1", "not done: checker says false (new format)", [WRONG, GOOD], C.honestNew],
     ["b2", "not done: checker says false (old format)", [WRONG, GOOD], C.honestOld],
@@ -68,7 +73,7 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
   };
   const byId = Object.fromEntries(cases.map(([id, name, plans, checker]) => [id, { name, plans, checker }]));
   // A done task reads as on main: one plan, the plan's own words.
-  for (const id of ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "c1", "c2", "c3", "c4", "c5"]) {
+  for (const id of ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14", "c1", "c2", "c3", "c4", "c5"]) {
     const r = await run(id, byId[id].plans, byId[id].checker);
     t(`${id} ${byId[id].name}: done in one plan`, r.plans === 1 && r.saved && r.say === "Saved.", JSON.stringify(r));
   }
@@ -96,5 +101,28 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
     r = await run(id, byId[id].plans, byId[id].checker);
     t(`${id} ${byId[id].name}: taken at its word, as before`, r.plans === 1 && r.say === "Saved.", JSON.stringify(r));
   }
+  // A plan that acts, then asks for a screenshot only to see whether it worked: the short check's yes
+  // ends it, as before; a yes whose quote isn't there doesn't.
+  const LOOK = (el) => J({ thought: "click, then look", risk: "none" }, { do: { action: "left_click", element: el } }, { do: { action: "left_click", element: "e3" } }, { do: { action: "screenshot" } }, { end: true, done: true, say: "Saved." });
+  r = await run("q1", [LOOK("e2")], C.newQuote("Saved to Reports"));
+  t("a plan that asks to look after acting: a proven yes ends it in one plan", r.plans === 1 && r.saved, JSON.stringify(r));
+  r = await run("q2", [LOOK("e1"), GOOD], C.fooledInvented);
+  t("  a yes with a made-up quote doesn't, and the next plan saves", r.plans === 2 && r.saved, JSON.stringify(r));
+  // Fastest: "done" is said at once and checked in the background; only a "not done", or now a yes
+  // whose quote isn't on screen, leaves an "I may not have finished" note.
+  const P = globalThis.__done.prefs, speed0 = P.speed;
+  P.speed = "fastest";
+  const late = async (id, plans, checker) => {
+    const n0 = (globalThis.__appended ?? []).length;
+    const res = await run(id, plans, checker); await sleep(400);
+    return { ...res, notes: (globalThis.__appended ?? []).slice(n0).filter((l) => /"late_check"/.test(l)).length };
+  };
+  for (const id of ["a1", "a11", "a12", "a13", "a14", "c1", "c3"]) {
+    r = await late(`f${id}`, byId[id].plans, byId[id].checker);
+    t(`fastest, ${id} ${byId[id].name}: no late note`, r.notes === 0 && r.say === "Saved.", JSON.stringify(r));
+  }
+  r = await late("fb4", byId.b4.plans, byId.b4.checker);
+  t("fastest, a made-up quote on an unsaved report: one late note", r.notes === 1, JSON.stringify(r));
+  P.speed = speed0;
   globalThis.__verifyText = undefined; globalThis.__obsHook = null;
 };
