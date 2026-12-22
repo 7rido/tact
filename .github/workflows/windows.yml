@@ -135,11 +135,17 @@ jobs:
           sum=$(sha256sum "$zip" | cut -d' ' -f1)
           # Drafts included: a draft isn't found by its tag until it is published, so look it up in the list.
           id=$(gh api "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id" | head -1)
+          find_id() { gh api "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id" | head -1; }
           if [ -z "$id" ]; then
-            # Nothing is published from here: the owner checks the draft, adds the Mac .dmg, and presses Publish.
-            gh release create "$tag" "$zip" --repo "$repo" --draft --latest=false --title "Tact $tag" \
-              --notes "Tact for Windows: $zip (SHA-256 $sum). Built and checked on GitHub's Windows runner; not code-signed, so SmartScreen warns the first time. The Mac .dmg is added by hand before this draft is published."
-            echo "Made a draft release for $tag with $zip"
+            # Nothing is published from here: the owner checks the draft and presses Publish. If the Mac job
+            # (release-mac.yml) made the draft at the same moment, creating fails: look it up again and upload.
+            if gh release create "$tag" "$zip" --repo "$repo" --draft --latest=false --title "Tact $tag" \
+              --notes "Tact for Windows: $zip (SHA-256 $sum). Built and checked on GitHub's Windows runner; not code-signed, so SmartScreen warns the first time. The Mac .dmg is added by release-mac.yml from the same tag."; then
+              echo "Made a draft release for $tag with $zip"
+            else
+              sleep 5; id=$(find_id); [ -n "$id" ] || { echo "::error::No release for $tag and creating one failed"; exit 1; }
+              gh api "repos/$repo/releases/$id/assets" --jq '.[].name' | grep -qi windows || gh release upload "$tag" "$zip" --repo "$repo"
+            fi
           elif gh api "repos/$repo/releases/$id/assets" --jq '.[].name' | grep -qi windows; then
             echo "::notice::The $tag release already has a Windows file; left as it is."
           else
