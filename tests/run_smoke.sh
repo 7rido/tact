@@ -30,6 +30,7 @@ setup=(
   21 'PREFS=$PREFS_21'                              # picture statistics saved per page title by an older version
   22 'PREFS={"speak":false}'                          # a voice switched off before gets switched back on once
   24 'PREFS={"wake":false}'                           # the button's idle states (not listening for "Hey Tact")
+  5401 'KEY=1 PREFS={"model":"ext:minimax:MiniMax-M4"}'   # a model of the user's own, through the helper
   36 'OVERLAY=unavailable PREFS={"sounds":true,"overlay":true}'  # Tact.app / Tact.exe: the window can't become the floating button
 )
 # Remembered tasks and older settings, as the page saves them (~/.antdrive/macros.json, prefs.json).
