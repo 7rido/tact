@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   page:
-    runs-on: macos-latest   # run_smoke.sh uses zsh, as on the Mac it was written for
+    runs-on: macos-26   # zsh and node only; the same runners as the helper job (macos-latest queued for hours, 22 Dec)
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
