@@ -94,6 +94,10 @@ h.call("pill_avoid", {}); time.sleep(0.05); f = F(h)
 t("pill_avoid with nothing (the task ended): back home", not f["dodging"] and near(f["glass"], home), f["glass"])
 r = h.call("pill_avoid", {"frames": [[V[0] + V[2] - 300, V[1] + 40, 120, 30]]})
 t("a target far from it: it doesn't move", not r["dodging"] and near(F(h)["glass"], home))
+h.call("pill", {"state": "working", "text": "Clicking the example Continue button"})  # it grows, animated...
+t0 = time.time(); r = h.call("pill_avoid", {"frames": [[V[0] + V[2] - 300, V[1] + 40, 120, 30]]}); took = time.time() - t0
+t("  nor waits for anything when it doesn't need to move (words changing as it goes)", not r["moved"] and took < 0.05, f"took {took:.3f}s")
+h.call("pill", {"state": "idle", "text": ""}); time.sleep(0.4)
 h.call("pill_avoid", {})
 # The bubble counts: a target under the bubble above the pill.
 h.call("pill", {"state": "done", "text": "Done", "bubble": "Here is what a reply looks like on two short lines of text.", "bubble_ms": 0}); time.sleep(0.5)

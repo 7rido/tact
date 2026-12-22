@@ -3527,8 +3527,9 @@ const agent = {
     else if (a.action === "type" && !a.element && (a.text ?? "").length <= 60 && !/\n/.test(a.text ?? "")) this.lastTarget = a.text;
     else if (a.action === "key" && !/backspace|delete/i.test(a.text ?? "") && !NAV_KEY.test(a.text ?? "")) this.lastTarget = null;
     if (webStep(bound)) return this.runWeb(bound, planObs, m);
-    const aim = targetFrame(bound);
-    if (aim) await pillAvoid([aim]);
+    // (A drag or a stroke: the whole way it goes, its start included, not only where it lands.)
+    const aim = targetFrame(bound), way = ["stroke", "left_click_drag"].includes(a.action) ? actionBox(bound) : null;
+    if (aim || way) await pillAvoid([aim, way].filter(Boolean));
     overlay.ring(aim);
     // Drags, strokes and clicks at a spot: compare the pixels there before and after, so "nothing
     // happened" (a missed tool, a canvas that ignored it) shows up without asking the model.
