@@ -148,7 +148,7 @@ const sample = Object.assign(async (prompt, opts) => { prompts.push(prompt); if 
     '{"do":{"action":"left_click","element":"s4"},"check":"Count: 1"}', '{"end":true,"done":true,"say":"Reset, then started: the count is 1."}'].join("\n");
   const verify = /A Mac agent says it finished/.test(prompt);
   if (verify) globalThis.__verifies = (globalThis.__verifies ?? 0) + 1;
-  const text = /A Mac agent says it did one step/.test(prompt) ? (globalThis.__stepWorked ?? '{"worked": false, "why": "stand-in"}') : verify ? (globalThis.__verifyText ?? '{"complete": true, "why": "", "say": "Verified."}') : globalThis.__sampleTexts?.length ? globalThis.__sampleTexts.shift() : stPlan(prompt) ?? (process.env.SCENARIO === "2" ? PLAN2 : process.env.SCENARIO ? PLAN : "");
+  const text = /A Mac agent says it did one step/.test(prompt) ? (globalThis.__stepWorked ?? '{"worked": false, "why": "stand-in"}') : verify ? (typeof globalThis.__verifyText === "function" ? globalThis.__verifyText(prompt) : globalThis.__verifyText ?? '{"complete": true, "why": "", "say": "Verified."}') : globalThis.__sampleTexts?.length ? globalThis.__sampleTexts.shift() : stPlan(prompt) ?? (process.env.SCENARIO === "2" ? PLAN2 : process.env.SCENARIO ? PLAN : "");
   if (opts?.images?.length) globalThis.__imagesSent = (globalThis.__imagesSent ?? 0) + opts.images.length;
   // A scripted reply can also be an Error (thrown, as a busy model's) or { hang: true } (no answer until cancelled).
   if (text instanceof Error) throw text;
