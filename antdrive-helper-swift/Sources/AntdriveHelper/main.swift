@@ -319,6 +319,7 @@ func handle(_ line: String) {
                                   "reduce_motion": DrawStyle.reduceMotion, "high_contrast": DrawStyle.highContrast, "pill": Pill.metrics]
         if (args["frames"] as? Bool) == true { out["frames"] = Pill.shared.frames() }
         if let p = args["pill_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["pill_snapshot"] = Pill.shared.snapshot(to: p) }
+        if (args["pill_motion"] as? Bool) == true { out["pill_motion"] = Pill.shared.motion() }
         Out.ok(id: id, out)
     case "record":
         // Show me once (Recorder.swift): {on}. Steps arrive as "demo_step" events.

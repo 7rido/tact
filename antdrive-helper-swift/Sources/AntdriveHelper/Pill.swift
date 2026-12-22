@@ -207,6 +207,12 @@ final class OrbView: NSView {
         glow.shadowOffset = .zero
     }
 
+    /// What is moving now (settings {pill_motion: true}, for tests).
+    var motion: [String: Any] {
+        ["breathe": glow.animation(forKey: "breathe") != nil, "shimmer": !shimmer.isHidden,
+         "spin_s": (shimmer.animation(forKey: "spin") as? CABasicAnimation)?.duration ?? 0]
+    }
+
     func breathe(_ on: Bool, fast: Bool = false) {
         glow.removeAnimation(forKey: "breathe")
         guard on, !calm else { return }
@@ -773,6 +779,18 @@ final class Pill {
         DispatchQueue.main.async { [self] in if built { view.wave.setLevel(l); if listening { view.orb.voice(l) } } }
     }
 
+    /// The state and what moves on the button now (settings {pill_motion: true}; for tests).
+    func motion() -> [String: Any] {
+        var out: [String: Any] = [:]
+        DispatchQueue.main.sync { [self] in
+            guard built else { return }
+            out = view.orb.motion
+            out["state"] = state; out["text"] = view.label.stringValue
+            out["ask_pulse"] = view.effect.layer?.animation(forKey: "ask") != nil
+        }
+        return out
+    }
+
     /// Microphone level from the helper's own listener (drives the waveform while listening).
     func micLevel(_ l: Double) { DispatchQueue.main.async { [self] in if built && listening { view.wave.setLevel(l); view.orb.voice(l) } } }
 
@@ -783,7 +801,7 @@ final class Pill {
         doneTimer?.cancel(); doneTimer = nil
         listening = s == "listening"
         if !listening { view.orb.voiceOff() }
-        if s != "working" { view.orb.progress(nil) }
+        if s != "working" && s != "planning" { view.orb.progress(nil) } // (planning the next steps keeps the arc)
         // Live speech keeps its latest words in view (the start is cut when it runs long); everything else keeps its start.
         view.label.lineBreakMode = (s == "listening" || s == "heard") ? .byTruncatingHead : .byTruncatingTail
         view.showWave = listening
