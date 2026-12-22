@@ -30,11 +30,11 @@ cmds = [{"id": 1, "cmd": "safety_selftest", "args": {"labels": labels_yes + labe
         {"id": 7, "cmd": "safety_selftest", "args": {"text": "a\n\n", "bundle_id": "com.hnc.Discord"}},
         {"id": 8, "cmd": "safety_selftest", "args": {"text": "hi\nthere", "bundle_id": "com.apple.MobileSMS"}},
         {"id": 9, "cmd": "safety_selftest", "args": {"text": "\r\n"}},
+        {"id": 13, "cmd": "safety_selftest", "args": {"text": "Thanks!\n", "bundle_id": "com.apple.MobileSMS"}},
+        {"id": 14, "cmd": "safety_selftest", "args": {"text": "one\r\ntwo\r\n", "bundle_id": "com.microsoft.teams2"}},
+        {"id": 15, "cmd": "safety_selftest", "args": {"text": "search words\n", "bundle_id": "com.google.Chrome"}},
         {"id": 12, "cmd": "safety_selftest", "args": {"app_names": ["Passwords", "Keychain Access", "keychain access.app",
                                                                   "com.1password.1password", "TextEdit", "Calculator"]}}]
-if ON_CI:
-    cmds += [{"id": 10, "cmd": "act", "args": {"actions": [{"action": "open_app", "name": "Passwords"}]}},
-             {"id": 11, "cmd": "act", "args": {"actions": [{"action": "open_app", "name": "Keychain Access"}]}}]
 
 root = tempfile.mkdtemp(prefix="tact-safety-")
 env = dict(os.environ, ANTDRIVE_ROOT=root, ANTDRIVE_NO_REFOCUS="1")
@@ -68,15 +68,21 @@ hd = got.get(2, {}).get("hidden", [])
 t("password managers and sign-in prompts are always hidden", hd[:len(hidden_yes)] == [True] * len(hidden_yes), hd)
 t("  other apps are not", hd[len(hidden_yes):] == [False] * len(hidden_no), hd)
 plan = lambda i: got.get(i, {}).get("plan")
+keys = lambda i: [x["key"] for x in plan(i) or [] if "key" in x]
 t("plain text is typed as it is", plan(3) == [{"text": "hello"}], plan(3))
-t("\\r\\n, \\r and \\n are each one Return key", plan(4) == [{"text": "line one"}, {"key": "Return"}, {"text": "line two"},
-  {"key": "Return"}, {"text": "line three"}, {"key": "Return"}, {"text": "end"}], plan(4))
-t("in a chat app inner line breaks are shift+Return, a final one is Return",
-  plan(5) == [{"text": "first"}, {"key": "shift+Return"}, {"text": "second"}, {"key": "Return"}], plan(5))
-t("  elsewhere they are all Return", plan(6) == [{"text": "first"}, {"key": "Return"}, {"text": "second"}, {"key": "Return"}], plan(6))
-t("  two at the end: a new line, then Return", plan(7) == [{"text": "a"}, {"key": "shift+Return"}, {"key": "Return"}], plan(7))
+t("outside chat apps line breaks stay typed characters, \\r\\n and \\r made \\n",
+  plan(4) == [{"text": "line one\nline two\nline three\nend"}], plan(4))
+t("  a lone \\r\\n is one typed \\n", plan(9) == [{"text": "\n"}], plan(9))
+t("  a browser gets no key press either", plan(15) == [{"text": "search words\n"}], plan(15))
+t("in a chat app an inner line break is shift+Return, a final one stays a typed \\n",
+  plan(5) == [{"text": "first"}, {"key": "shift+Return"}, {"text": "second\n"}], plan(5))
+t("  elsewhere nothing is a key", plan(6) == [{"text": "first\nsecond\n"}], plan(6))
+t("  two at the end: a new line, then a typed \\n", plan(7) == [{"text": "a"}, {"key": "shift+Return"}, {"text": "\n"}], plan(7))
 t("  Messages takes option+Return for a new line", plan(8) == [{"text": "hi"}, {"key": "alt+Return"}, {"text": "there"}], plan(8))
-t("  a lone \\r\\n is one Return", plan(9) == [{"key": "Return"}], plan(9))
+t("  Thanks!\\n in Messages presses no key", plan(13) == [{"text": "Thanks!\n"}], plan(13))
+t("  \\r\\n in Teams: one new line inside, a typed \\n at the end", plan(14) == [{"text": "one"}, {"key": "shift+Return"}, {"text": "two\n"}], plan(14))
+allk = [k for i in (3, 4, 5, 6, 7, 8, 9, 13, 14, 15) for k in keys(i)]
+t("typing never presses a plain Return", "Return" not in allk, allk)
 # Secure Input: a stand-in turns it on; typing is refused for the app macOS names as its holder only.
 si_bin = os.path.join(root, "secureinput")
 c = subprocess.run(["swiftc", "-O", "-o", si_bin, os.path.join(os.path.dirname(os.path.abspath(__file__)), "secureinput.swift")],
@@ -108,7 +114,8 @@ t("open_app knows Passwords and Keychain Access by name (Keychain Access is outs
   hn == [True, True, True, True, False, False], hn)
 if ON_CI:
     for i, name in [(10, "Passwords"), (11, "Keychain Access")]:
-        r = got.get(i, {}).get("results", [{}])[0]
+        # One act per helper: a second act while the first still runs would be refused as busy.
+        r = helper([{"id": i, "cmd": "act", "args": {"actions": [{"action": "open_app", "name": name}]}}]).get(i, {}).get("results", [{}])[0]
         t(f"act won't open {name}", r.get("ok") is False and "password manager" in str(r.get("error")), r)
 else:
     print("skip act open_app refusals (CI only: on a real Mac a mistake would open the app)")

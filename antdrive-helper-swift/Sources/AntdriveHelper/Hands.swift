@@ -529,10 +529,11 @@ enum Hands {
         post(try mouse(.leftMouseUp, b, .left))
     }
 
-    /// Typing: words as unicode key events, line breaks as real Return keys (a unicode "\n" is not a
-    /// key press, and apps read it differently or not at all; "\r\n" is one Character that macOS 26
-    /// drops). In chat apps a line break inside the text is the app's "new line" key, so a message of
-    /// several lines isn't sent line by line; a break at the very end stays a plain Return.
+    /// Typing: unicode key events, one per character. Line breaks are made "\n" first ("\r\n" is one
+    /// Character that macOS 26 drops). In chat apps a line break inside the text is the app's new-line
+    /// key (shift+Return), so a message of several lines isn't sent line by line. Typing never presses
+    /// a real Return: that could send a message or submit a form, which the page asks about before a
+    /// `key Return`, not before typed text.
     static func typeText(_ text: String, _ state: HelperState) throws {
         // Checked here, where every typed text passes (type, fill, set_value's fallback): a click
         // can land focus in a password field that wasn't the one planned.
@@ -545,7 +546,7 @@ enum Hands {
             case .key(let k):
                 if state.abort { throw HelperError("aborted while typing") }
                 try keyCombo(k)
-                // A Return can move focus on (a sign-in form's next field): look again before typing on.
+                // A key can move focus on: look again before typing on.
                 if i < plan.count - 1 {
                     pause(40_000, fastUs: 15_000)
                     if AX.focusedIsSecure(pid: targetPid) { throw HelperError(AX.secureRefusal) }
@@ -569,18 +570,23 @@ enum Hands {
     ]
     static func newlineKey(_ bundleID: String?) -> String? { bundleID.flatMap { chatNewline[$0.lowercased()] } }
 
-    /// The text split at its line breaks ("\r\n", "\r" and "\n" alike): pieces of words to type, and
-    /// keys between them. A break at the very end is Return; any other is `newline` (a chat app's
-    /// new-line key), else Return.
+    /// What to type: "\r\n" and "\r" become "\n". Outside chat apps (newline nil) that is all: the text,
+    /// line breaks included, is typed as characters, as before. In a chat app each line break inside the
+    /// text becomes the app's new-line key; one at the very end stays a typed "\n" character, as before
+    /// (never a Return key press).
     static func typePlan(_ text: String, newline: String?) -> [TypeStep] {
         let t = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let parts = t.split(separator: "\n", omittingEmptySubsequences: false)
+        guard let newline else { return t.isEmpty ? [] : [.text(t)] }
+        let trailing = t.hasSuffix("\n")
+        let body = trailing ? String(t.dropLast()) : t
         var out: [TypeStep] = []
+        let parts = body.split(separator: "\n", omittingEmptySubsequences: false)
         for (i, p) in parts.enumerated() {
             if !p.isEmpty { out.append(.text(String(p))) }
-            guard i < parts.count - 1 else { break }
-            let last = i == parts.count - 2 && parts[parts.count - 1].isEmpty
-            out.append(.key(last ? "Return" : newline ?? "Return"))
+            if i < parts.count - 1 { out.append(.key(newline)) }
+        }
+        if trailing {
+            if case .text(let last)? = out.last { out[out.count - 1] = .text(last + "\n") } else { out.append(.text("\n")) }
         }
         return out
     }
