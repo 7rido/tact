@@ -49,11 +49,12 @@ export default async ({ a, t, sleep, J, acts, emit }) => {
 
   const PLAN_KEY = J({ thought: "do it", risk: "none" }, { do: { action: "key", text: "cmd+f" } }, { end: true, done: true, say: "Done." });
   const PLAN_OPEN = J({ thought: "open it", risk: "none" }, { do: { action: "open_app", name: "Notes" } }, { end: true, done: true, say: "Done." });
-  async function run(pieces, pause = 0, plan = PLAN_KEY) {
+  async function run(pieces, pause = 0, plan = PLAN_KEY, noiseAfter = 0) {
     await settle(); await wake();
     globalThis.__sampleDelayMs = MODEL_MS; globalThis.__sampleTexts = Array.from({ length: 6 }, () => plan);
     const from = log.length;
     const end = await say(pieces, pause);
+    if (noiseAfter) setTimeout(() => emit("stt_speech_start", {}), Math.max(0, end + noiseAfter - Date.now())); // a cough or a knock: sound, no words
     const t0 = Date.now(); while (log.length === from && Date.now() - t0 < 6000) await sleep(5);
     // Everything this sentence leads to, and only that: wait until nothing has moved for 2 s and no task runs.
     let n = log.length, quietSince = Date.now();
@@ -73,6 +74,26 @@ export default async ({ a, t, sleep, J, acts, emit }) => {
   const med = (xs) => { const v = xs.filter((x) => x != null).sort((p, q) => p - q); return v.length ? v[Math.floor(v.length / 2)] : null; };
   console.log(`MEASURE last word -> first move: instant ${JSON.stringify(iMs)} (median ${med(iMs)} ms); planned, first step a key ${JSON.stringify(pMs)} (median ${med(pMs)} ms); planned, first step opens an app ${JSON.stringify(pOpenMs)} (median ${med(pOpenMs)} ms)`);
   t("a command Tact runs at once moves within 0.7 s of the last word", iMs.every((x) => x != null && x <= 700), JSON.stringify(iMs));
+  // A sound with no words (a cough, a knock) just after the sentence was taken, while its first step (not a
+  // harmless one) waits out the hold: it may hold that step a moment, never until more words come (review of #71).
+  async function cough(withCough, thing) { // (a different thing each time: a remembered task would skip the plan)
+    await settle(); await wake();
+    globalThis.__sampleDelayMs = 0; globalThis.__sampleTexts = Array.from({ length: 4 }, () => PLAN_KEY);
+    const from = log.length;
+    const words = ["find", "the", "example", thing];
+    for (let i = 1; i <= words.length; i++) { await sleep(WORD_MS); emit("stt_partial", { text: words.slice(0, i).join(" ") }); }
+    await sleep(450); const t0 = Date.now();
+    emit("stt_utterance", { text: `Find the example ${thing}.` });
+    const ap = (globalThis.__appended ?? []).length;
+    while (!(globalThis.__appended ?? []).slice(ap).some((l) => l.includes(`"heard: Find the example ${thing}`)) && Date.now() - t0 < 3000) await sleep(5);
+    if (withCough) { await sleep(100); emit("stt_speech_start", {}); }
+    while (log.length === from && Date.now() - t0 < 8000) await sleep(5);
+    const at = log.length > from ? log[from].at - t0 : null;
+    let n = log.length, q = Date.now(); while (Date.now() - q < 1500 || a.running) { await sleep(20); if (log.length !== n || a.running) { n = log.length; q = Date.now(); } }
+    return at;
+  }
+  { const quiet = await cough(false, "invoice"), loud = await cough(true, "receipt");
+    t("a cough just after the sentence holds its first step 0.7 s at most", quiet != null && loud != null && loud - quiet <= 700, `${quiet} -> ${loud} ms`); }
   t("a planned sentence moves within 1.2 s of the last word", [...pMs, ...pOpenMs].every((x) => x != null && x <= 1200), JSON.stringify([...pMs, ...pOpenMs]));
 
   // 2. Twenty sentences that change at the end. Nothing that isn't harmless may happen before the last

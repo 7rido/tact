@@ -3268,7 +3268,7 @@ const agent = {
   // have ended. If the user went on talking, it isn't done: the plan is made again with their words.
   async heardHold(a) {
     const h = heardFast;
-    while (now() < h.until && !h.resumed && !this.ctrl.signal.aborted) await sleep(40);
+    while ((now() < h.until || (h.noiseAt && now() < h.noiseAt + NOISE_WAIT_MS)) && !h.resumed && !this.ctrl.signal.aborted) await sleep(40);
     if (!h.resumed) { if (heardFast === h) heardFast = null; return null; }
     const t0 = now();
     while (!this.inbox.length && now() - t0 < 5000 && !this.ctrl.signal.aborted) await sleep(40);
@@ -5412,7 +5412,7 @@ function heardWait(text) {
 // (before, nothing ran until 1.8 s and more), and if the user goes on talking meanwhile it isn't done,
 // and the plan is made again with their words. Asking first before sending, deleting or paying is unchanged. Mac helper only.
 const ENDPOINT_MS = 900, FAST_ENDPOINT_MS = 450, FAST_INSTANT_WAIT_MS = 80, FAST_PLANNED_WAIT_MS = 150;
-const SETTLE_INSTANT_MS = 200, SETTLE_PLAN_MS = 300, FAST_HOLD_MS = 450; // a step that isn't harmless needs ~1.15 s of quiet (was 1.8 s and more)
+const SETTLE_INSTANT_MS = 200, SETTLE_PLAN_MS = 300, FAST_HOLD_MS = 450, NOISE_WAIT_MS = 600; // a step that isn't harmless needs ~1.15 s of quiet (was 1.8 s and more)
 const FAST_VOICE = () => CONVERSATION && hello.impl === "swift" && HELPER_16 && prefs.fastVoice !== false;
 const normWords = (t) => String(t ?? "").toLowerCase().replace(/[^\p{L}\p{N}'\s]+/gu, " ").replace(/\s+/g, " ").trim();
 const sameWords = (a, b) => normWords(a) === normWords(b);
@@ -5443,7 +5443,8 @@ function setEndpoint(ms) {
 // Called with each piece of live transcript (the words since the last finished sentence).
 function heardSettle(shown) {
   clearTimeout(settleTimer); settleTimer = null;
-  if (heardFast && now() < heardFast.until) heardFast.resumed = true; // still talking after a sentence was taken
+  // Still talking after a sentence was taken: real words, not a sound or a filler ("um").
+  if (heardFast && now() < heardFast.until + NOISE_WAIT_MS && String(shown).split(/\s+/).some((x) => x && !FILLER.test(x))) heardFast.resumed = true;
   if (!FAST_VOICE()) return;
   const whole = `${heardBuf ? `${heardBuf} ` : ""}${shown}`.trim();
   if (!looksDone(whole)) { setEndpoint(ENDPOINT_MS); return; }
@@ -5496,7 +5497,9 @@ helper.on("stt_utterance", ({ text }) => {
   $("cmd").value = heardBuf;
   scheduleHeard(heardWait(heardBuf));
 });
-helper.on("stt_speech_start", () => { if (heardFast && now() < heardFast.until) heardFast.resumed = true; if (heardTimer) scheduleHeard(1600); });
+// A sound right after a sentence was taken (a cough, a knock, or the start of more words) holds a step that
+// isn't harmless a moment longer, until words show or NOISE_WAIT_MS passes; only words hold it for good.
+helper.on("stt_speech_start", () => { if (heardFast && now() < heardFast.until) heardFast.noiseAt = now(); if (heardTimer) scheduleHeard(1600); });
 // Speculation: as soon as a piece of a sentence arrives, start planning it in the background
 // (nothing runs). If the user then stops talking with the same words, that plan is used and
 // the model's time overlaps the pause; if they say more, it is thrown away.
