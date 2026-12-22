@@ -1603,13 +1603,58 @@ function mailContext(obs) {
     // "10 Gmail tricks - YouTube" is YouTube, where Reply posts.
     || (/safari|chrome|firefox|arc|edge|brave|opera|orion/i.test(app) && /^(outlook|gmail|proton ?mail|yahoo mail|icloud mail|fastmail)$/i.test(siteName(title)));
 }
+// Buttons that change who may do what, or the Mac itself: "Always Allow" on a keychain or
+// permission prompt, Uninstall, Log Out, Restart, Erase ... Only short names (a long row title that
+// mentions "reset" is not such a button) and whole words ("Allowance" is not "Allow"). The everyday
+// words (Allow, Approve, Reset, Restart, Format, Turn Off ...) count only on a Button: a "Reset" read
+// off the pixels of a page, or a menu named "Format", is not asked about. The page can't tell a dialog
+// or sheet from its window (the helper doesn't say), so the button's role is the test.
+const SECURITY_LABEL = /\b(always allow|remove from login items|delete account|uninstall|log ?out|sign ?out|shut ?down|erase)\b/i;
+const SECURITY_BUTTON = /\b(allow|grant|authori[sz]e|approve|restart|turn off|reset|format)\b/i;
+function securityClickLabel(t, role) {
+  const r = String(role ?? "").replace(/^AX/, "");
+  if (t.length > 36 || /^(MenuBarItem|MenuBar)$/i.test(r)) return false;
+  return SECURITY_LABEL.test(t) || (SECURITY_BUTTON.test(t) && /^(Button|PopUpButton|MenuButton)$/i.test(r));
+}
 function riskyClickLabel(label, role = "", obs = null) {
   const t = String(label ?? "").trim();
   if (!t) return false;
+  if (securityClickLabel(t, role)) return true;
   if (/^(reply|reply all|reply to all|forward)$/i.test(t) && mailContext(obs)) return false;
   const w = t.split(/\s+/);
   return RISKY_LABEL.test(CONTAINER_ROLE.test(String(role ?? "")) && w.length > 4 ? w.slice(0, 2).join(" ") : t);
 }
+// Apps where a typed line and Return run as a command (or a script), on the Mac and on Windows
+// (where the helper names an app by its program file: WindowsTerminal, powershell, cmd ...).
+const TERMINAL_APP = /^(terminal|iterm|iterm2|warp|ghostty|alacritty|kitty|wezterm|wezterm-gui|hyper|tabby|script editor|automator|shortcuts|windows ?terminal|wt|windows powershell|powershell|powershell ise|pwsh|cmd|command prompt|openconsole|conhost|wsl|bash)(\.app|\.exe)?$/i;
+const isTerminal = (name) => TERMINAL_APP.test(String(name ?? "").trim());
+// Keys that run what is on a terminal's command line: Return (also ctrl+m / ctrl+j) and a paste
+// (a pasted line can end in a newline and run at once).
+const TERMINAL_RUN_KEY = /^(return|enter|kp_?enter|ctrl\+(m|j)|(cmd|ctrl)\+(shift\+)?v|shift\+insert)$/i;
+// Typed text that reads saved passwords, keys or browser logins: refused outright, never asked.
+const CRED_READ = /\bsecurity\s+(find-(generic|internet|certificate)-password|find-generic|find-internet|dump-keychain|export)\b|\.ssh([\\/]|\b)|\bid_(rsa|dsa|ecdsa|ed25519)\b|\.aws[\\/]credentials|\.keychain(-db)?\b|[\\/]keychains\b|\bLogin Data\b|\bCookies(\.sqlite|\.binarycookies)?\b|\bcmdkey\s+\/list|\bvaultcmd\b/i;
+// An address that runs code or reads local files, typed into a browser.
+const CODE_URL = /^\s*(javascript|data|file|vbscript):\S/i;
+// The app the step works in, as far as the page knows: the plan's look, the newest look, and an app
+// the task opened since (a chunk "open_app Terminal, type ls\n" plans while another app is in front).
+function frontApps(planObs, opened) {
+  return [planObs?.app?.name, lastObs?.app?.name, opened].filter(Boolean).map(String);
+}
+// Steps refused outright (a sentence, not a question): a terminal line that reads secrets, or a
+// script address typed into a browser.
+function stepRefusal(a, planObs, opened = null) {
+  const text = a.action === "type" ? a.text : ["fill", "set_value"].includes(a.action) ? a.value : null;
+  if (text == null || text === "") return null;
+  const apps = frontApps(planObs, opened);
+  const term = apps.find(isTerminal);
+  if (term && CRED_READ.test(String(text)))
+    return `I won't type that in ${term}: it would read saved passwords, keys or logins. If you need it, run it yourself.`;
+  if (apps.some((n) => BROWSER_APP.test(n)) && CODE_URL.test(String(text)))
+    return `I won't type a "${String(text).trim().split(":")[0].toLowerCase()}:" address into the browser: it can run code or read files on this computer.`;
+  return null;
+}
+const SETTINGS_APP = /^(system settings|system preferences|settings)$/i;
+const SWITCH_ROLE = /^(ax)?(switch|checkbox|toggle|popupbutton)$/i;
 // Send shortcuts too: Mail cmd+shift+d, Messages/Slack/Outlook cmd+return, Gmail cmd+enter.
 const RISKY_KEYS = /^(cmd\+(enter|return|backspace|delete)|cmd\+shift\+(delete|d|enter|return)|shift\+cmd\+(delete|d|enter|return)|cmd\+(option|alt)\+backspace)$/i;
 
@@ -1622,20 +1667,35 @@ function normKey(text) {
     .map((m) => (order[m] === 0 ? "cmd" : order[m] === 1 ? "ctrl" : order[m] === 2 ? "alt" : m));
   return [...mods, parts[parts.length - 1]].join("+");
 }
-function stepRisk(a, planObs, planRisk, task = "") {
+// ctx: { opened: an app the task opened since planObs was taken, prev: the step before this one }
+function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null } = {}) {
   if (a.action === "key" && a.text) a = { ...a, text: normKey(a.text) };
+  // A typed line break is a Return: in a message field it sends, in a form it submits.
+  const typedReturn = a.action === "type" && /[\r\n]/.test(a.text ?? "");
+  // In a terminal (or a script app) a line and Return, or a paste, runs a command: always asked.
+  const term = frontApps(planObs, opened).find(isTerminal);
+  if (term) {
+    const cmd = String(a.text ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 60);
+    if (typedReturn) return `run a command in ${term}: "${cmd}"`;
+    if (a.action === "key" && TERMINAL_RUN_KEY.test(String(a.text ?? "").replace(/super/i, "cmd"))) return `run a command in ${term} (key ${a.text})`;
+  }
   // "shown": a step replayed from something the user showed once, or planned by another provider's
   // model whose own word on risk Tact doesn't lean on. Nothing has judged it, so the steps that
   // could send, submit or delete without saying so by name always ask.
   const shown = planRisk === "shown";
   if (shown) {
     planRisk = "none";
-    if (a.action === "key" && /^(enter|return)$/i.test(a.text ?? "")) return "press Return (nothing has checked what it sets off here)";
+    if ((a.action === "key" && /^(enter|return)$/i.test(a.text ?? "")) || typedReturn) return "press Return (nothing has checked what it sets off here)";
     if (a.action === "key" && /^(delete|backspace|forward_?delete|del)$/i.test(a.text ?? "")) return `press ${a.text} (it may delete what is selected)`;
     if (/click$/.test(a.action) && !a.element && Array.isArray(a.point) && !a.target_label && !learnedSpotAt(a.point, planObs)) return "click at a spot that has no name";
   }
   const el = a.element && planObs?.elements.find((e) => e.id === a.element);
   if (/click$/.test(a.action) && el && riskyClickLabel(el.label, el.role, planObs)) return `click "${el.label}"`;
+  // System Settings (or a plan about an account): a switch, checkbox or pop-up there changes a
+  // setting of the Mac (sharing, passwords, FileVault, login items): asked first.
+  if (el && SWITCH_ROLE.test(String(el.role ?? "")) && (/click$/.test(a.action) || ["fill", "set_value", "select"].includes(a.action))
+      && (planRisk === "account" || frontApps(planObs, opened).some((n) => SETTINGS_APP.test(n))))
+    return `account (switch "${String(el.label || el.role).slice(0, 60)}")`;
   // A target named another way: a line read from the pixels ("s7"), or one to be found by name.
   const named = (a.element && /^s\d+$/.test(a.element) ? planObs?.seen?.find((w) => w.id === a.element)?.text : null)
     ?? a.target_label ?? a.label ?? (a.find != null ? findSpec(a.find)?.shown : null);
@@ -1664,10 +1724,23 @@ function stepRisk(a, planObs, planRisk, task = "") {
     const site = host.split(".").slice(-2, -1)[0] ?? host;
     if (!(site.length >= 3 && task.toLowerCase().includes(site))) return `open ${a.url}`;
   }
-  if (a.action === "key" && /^(enter|return)$/i.test(a.text)) {
+  if ((a.action === "key" && /^(enter|return)$/i.test(a.text)) || typedReturn) {
+    const MSG = /message|reply|comment|chat|compose|tweet|post/i;
     const f = lastObs?.elements.find((e) => e.focused);
-    if (f && /message|reply|comment|chat|compose|tweet|post/i.test(f.label)) return "send (Enter in a message field)";
+    if (f && MSG.test(f.label)) return "send (Enter in a message field)";
+    // typing into a named element clicks it first: that field is the one the Return lands in
+    if (typedReturn && (el && MSG.test(el.label ?? "") || planObs?.elements.find((e) => e.focused && MSG.test(e.label ?? "")))) return "send (Enter in a message field)";
     if (planRisk && planRisk !== "none") return `${planRisk} (Return)`;
+    // In a browser a typed line break sends a web chat or submits a form, whatever the field is
+    // called. Only the address bar (just focused with cmd+l, or named so) loads a page instead.
+    const browser = frontApps(planObs, opened).find((n) => BROWSER_APP.test(n));
+    if (typedReturn && browser) {
+      const ADDRESS = /address|url|location|smart search|search or enter|omnibox/i;
+      const f2 = (lastObs ?? planObs)?.elements.find((e) => e.focused);
+      const toAddress = (prev?.action === "key" && /^(cmd\+l|ctrl\+l|alt\+d|f6)$/i.test(normKey(prev.text ?? "")) && !a.element)
+        || (el ? ADDRESS.test(el.label ?? "") : f2 && ADDRESS.test(f2.label ?? ""));
+      if (!toAddress) return `submit (Return typed into a page in ${browser})`;
+    }
   }
   if (/click$/.test(a.action) && planRisk && planRisk !== "none" && !el) return `${planRisk} (click)`;
   return null;
@@ -1793,6 +1866,9 @@ function finishCountdown(ok) {
 }
 // Steps that always wait for an explicit OK, whatever the setting.
 const HARD_RISK = /send|post|reply|tweet|publish|message field|delete|trash|remove|erase|empty|backspace|purchase|buy|pay|checkout|order|account|password|security|privacy|transfer/i;
+// Also always an explicit OK (never the review countdown): a command in a terminal, and a click on a
+// security or permission button ("Always Allow", "Uninstall", "Log Out" ...).
+const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"));
 function undoSend() {
   if (!sendState) return false;
   clearTimeout(sendState.timer);
@@ -2426,7 +2502,7 @@ helper.on("mcp_task", async ({ rid, kind, task, client } = {}) => {
   catch (e) { agent.lastSay = `Something went wrong: ${e.message}`; }
   finally { agent.fromAgent = null; }
   agentLast = agent.lastSay || "Done.";
-  reply(!/^(Stopped|Okay, I didn't|Something went wrong|I'm stuck|That's taking too long)/.test(agentLast), agentLast);
+  reply(!/^(Stopped|Okay, I didn't|Something went wrong|I'm stuck|I keep failing|That's taking too long)/.test(agentLast), agentLast);
 });
 let agentAsking = false;
 
@@ -3032,7 +3108,9 @@ const agent = {
   async runAction(a, planObs, planRisk, m) {
     if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
     if (this.guiding) throw new StopTask("Guide mode never clicks or types.");
-    let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task); // after a file was read, naming a site no longer waives the ask
+    const refused = stepRefusal(a, planObs, m?.openedApp);
+    if (refused) { await logAction({ refused, action: a.action }); throw new StopTask(refused); }
+    let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task, { opened: m?.openedApp, prev: m?.prevAct }); // after a file was read, naming a site no longer waives the ask
     // Undoing a task the user just approved undoing: the app's own undo key is covered by that OK.
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
     // A trash or delete key acts on whatever is selected: name it, so a wrong selection shows.
@@ -3040,7 +3118,7 @@ const agent = {
     if (risk) {
       await helper.call("guard", { armed: false });
       const sendKey = a.action === "key" && /^(cmd|super)\+(shift\+)?(d|enter|return)$|^shift\+(cmd|super)\+d$/i.test(a.text ?? "");
-      const hard = sendKey || HARD_RISK.test(risk) || ["send", "delete", "purchase", "account", "submit"].includes(planRisk);
+      const hard = sendKey || hardAsk(risk) || ["send", "delete", "purchase", "account", "submit"].includes(planRisk);
       // The countdown is an allowlist: opening an address it shows, or a step of a plan marked
       // "other". Return, submit-like clicks and every other risky step still wait for an OK.
       const soft = /^open /.test(risk) || (planRisk === "other" && !/return|enter|submit|confirm|subscribe|sign|share|apply|save|ok\b/i.test(risk));
@@ -3081,6 +3159,9 @@ const agent = {
       ...(target ? { target_pid: target.pid } : {}) });
     // Out of sight, opening an app or a page changes which app the task works in.
     if (target && r.results?.[0]?.ok && ["open_app", "open_url"].includes(a.action)) await this.pin(true);
+    // The app in front from here on, for the next steps' asks (their plan's look may be older).
+    if (m && a.action === "open_app" && r.results?.[0]?.ok) m.openedApp = String(r.results[0].output?.front || a.name || "");
+    if (m) m.prevAct = a; // (a typed line right after cmd+l goes to the address bar)
     if (sig0 && r.results?.[0]?.ok) {
       await helper.once("screen_settled", FAST() ? 250 : 600);
       const d = sigDiff(sig0, (await helper.call("region_sig", sigArgs).catch(() => null))?.sig);
@@ -3164,7 +3245,7 @@ const agent = {
     if (STANDALONE && !this.running && !(extChoice() && keyHas[extChoice().provider.id])) { this.lastSay = NEEDS_KEY; tell(NEEDS_KEY); return; }
     // Queue and schedules: "after that …" while something runs, "every weekday at 8:30 …", "what's scheduled".
     if (!this.fromAgent && !demo && await queueCommand(task, this.running)) return;
-    if (!this.fromAgent && !this.running && !/\(You were doing this task when the user took over/.test(task)) resumable = null; // a new task: the paused one is dropped
+    if (!this.fromAgent && !this.running && !task.includes(RESUME_MARK)) resumable = null; // a new task: the paused one is dropped
     // Show me once: while a demonstration is being watched, words go to it ("done", its name).
     if (demo && !this.running && !this.fromAgent) { await demoInput(task); return; }
     if (!this.running && !this.fromAgent) {
@@ -3352,8 +3433,18 @@ const agent = {
       }
 
       let zoomNext = false;
+      // The same step failing the same way, again and again: counted per task (only here, not in
+      // the logged metrics: the keys hold screen words). On the 2nd time the next plan is told to
+      // find another way; on the 3rd the task stops, instead of spending what's left of MAX_PLANS.
+      const sameFails = new Map();
+      let lastThought = "";
       while (!say) {
-        if (m.plans >= MAX_PLANS || m.steps >= MAX_STEPS) { say = "That's taking too long; tell me how to continue."; break; }
+        if (m.plans >= MAX_PLANS || m.steps >= MAX_STEPS) {
+          // Say how far it got; "continue" carries it on with what was done (see resumable).
+          const sofar = maskSecrets(String(lastThought)).trim().replace(/[\s.;:,]+$/, "").slice(0, 140);
+          say = canResume(this, m) ? `That's taking too long.${sofar ? ` So far: ${sofar}.` : ""} Say continue to keep going.` : "That's taking too long; tell me how to continue.";
+          break;
+        }
         if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
         if (this.inbox.length) {
           const extra = this.inbox.splice(0);
@@ -3417,6 +3508,7 @@ const agent = {
         const useSpec = spec && m.plans === 0 && !m.macro && !m.tactic && trace.length === 0 && (!imageBlob || !!spec.image);
         const planObs = useSpec ? spec.obs : obs;
         let header = { risk: "none" }, end = null, failed = null, stepNo = 0;
+        let failSig = null;   // what failed, for sameFails: { a, what, kind } (not set for a look or a zoom)
         let cut = false;      // a file step brought something to read: plan again with it
         let screenSteps = 0;  // steps of this plan that act on the screen (file and size steps don't)
         const lookSaid = [];  // what the size steps of this plan really changed
@@ -3446,6 +3538,7 @@ const agent = {
           if (checkPasses(pc.check, o)) return true;
           checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
           failed = `after step ${pc.n} (${pc.a.action} ${pc.label || pc.a.text || ""}) expected "${pc.check}" but it is not on screen`;
+          failSig = { a: pc.a, what: pc.label || pc.a.text || "", kind: `check ${pc.check}` };
           history.push(`- ${pc.a.action} ${pc.label || pc.a.text || ""}: expected "${pc.check}", not found`);
           return false;
         };
@@ -3504,7 +3597,7 @@ const agent = {
             ui.status(`Step ${m.steps + 1}: files ${a.op ?? ""}`);
             const r = await this.runFiles(a, planByExt && !EXT_TRUST() && (!header.risk || header.risk === "none") ? "shown" : header.risk, m);
             const where = a.path ?? a.to ?? a.to_dir ?? a.in ?? (Array.isArray(a.from) ? `${a.from.length} items` : a.from) ?? "";
-            if (!r.ok) { failed = `step ${n} files ${a.op}: ${r.error}`; history.push(`- files ${a.op} ${where} FAILED: ${r.error}`); return; }
+            if (!r.ok) { failed = `step ${n} files ${a.op}: ${r.error}`; failSig = { a: { action: `files ${a.op}` }, what: where, kind: "files" }; history.push(`- files ${a.op} ${where} FAILED: ${r.error}`); return; }
             prevChanged = false; prevLoad = false; lastCheckOk = false;
             const note = filesNote(String(a.op).toLowerCase(), r.output ?? {});
             history.push(`- files ${a.op} ${where} ok${note.line ? ` (${note.line})` : ""}`);
@@ -3539,7 +3632,7 @@ const agent = {
             const w = await this.waitFor(a);
             m.actMs += now() - t0; m.waits = (m.waits ?? 0) + 1;
             await logAction({ wait_for: a.text ?? a.gone, ok: w.ok, secs: w.secs });
-            if (!w.ok) { failed = `step ${n} wait_for: ${w.error}`; history.push(`- wait_for FAILED: ${w.error}`); checkMiss = { changed: lastObs.elements_hash !== planObs.elements_hash }; return; }
+            if (!w.ok) { failed = `step ${n} wait_for: ${w.error}`; failSig = { a, what: a.text ?? a.gone ?? "", kind: "wait" }; history.push(`- wait_for FAILED: ${w.error}`); checkMiss = { changed: lastObs.elements_hash !== planObs.elements_hash }; return; }
             prevChanged = true; prevLoad = false; lastCheckOk = !!(a.text ?? a.check);
             trace.push({ do: a }); history.push(`- wait_for ${JSON.stringify(a.text ?? a.gone)} ok (${w.secs} s)`);
             return;
@@ -3553,6 +3646,7 @@ const agent = {
             m.actMs += now() - t0;
             if (f.error) {
               failed = `step ${n} ${a.action}: ${f.error}`; history.push(`- ${a.action} find ${JSON.stringify(a.find)} FAILED: ${f.error}`);
+              failSig = { a, what: findSpec(a.find)?.shown ?? "", kind: "find" };
               checkMiss = { changed: f.obs?.elements_hash !== planObs.elements_hash }; return;
             }
             act = f.a; stepObs = f.obs; m.finds = (m.finds ?? 0) + 1;
@@ -3568,6 +3662,7 @@ const agent = {
           if (!r.results?.[0]?.ok) {
             failed = `step ${n} ${a.action} failed: ${r.results?.[0]?.error ?? r.stopped}`;
             history.push(`- ${a.action} ${label || ""} FAILED: ${r.results?.[0]?.error}`);
+            if (!r.stopped) failSig = { a, what: label || (Array.isArray(a.coordinate) ? "" : a.text ?? a.url ?? a.name ?? ""), kind: "act" };
             return;
           }
           prevChanged = changesView(a); prevLoad = isLoad(a, planObs.app?.name);
@@ -3614,6 +3709,7 @@ const agent = {
                 spotMissed(act, stepObs);
                 checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
                 failed = `after step ${n} (${a.action} ${label || a.text || ""}) expected "${line.check}" but it is not on screen`;
+                failSig = { a, what: label || a.text || "", kind: `check ${line.check}` };
                 history.push(`- ${a.action} ${label || a.text || ""}: expected "${line.check}", not found`);
                 return;
               }
@@ -3633,7 +3729,7 @@ const agent = {
         const onLine = (line) => {
           if (line.do) planSteps.total++;
           if (line.do && line.check) planChecks = true;
-          if (line.thought) { header = line; ui.log(`plan ${m.plans}: ${line.thought}`, m.fileRead ? `plan ${m.plans}: (not kept: this task read your files)` : undefined); history.push(`Plan ${m.plans}: ${line.thought}`); }
+          if (line.thought) { header = line; lastThought = line.thought; ui.log(`plan ${m.plans}: ${line.thought}`, m.fileRead ? `plan ${m.plans}: (not kept: this task read your files)` : undefined); history.push(`Plan ${m.plans}: ${line.thought}`); }
           // (the no-op catch only marks a "No" or a stop as seen while the plan is still streaming; `await chain` below still gets it)
           else if (line.do) { chain = chain.then(() => runStep(line)); chain.catch(() => {}); }
           else if (line.end) end = line;
@@ -3693,6 +3789,18 @@ const agent = {
         }
         if (failed) {
           ui.log(`replan: ${failed}`);
+          const spot = failSig && !failSig.what && Array.isArray(failSig.a.coordinate) ? failSig.a.coordinate.map((v) => Math.round(Number(v) / 20) * 20).join(",") : "";
+          // (a step with no name and no spot, such as an unlabeled element, can't be told apart: not counted)
+          if (failSig && (failSig.what || spot)) {
+            // Same action, same target (a name, or a spot to about 20 px), same kind of failure
+            // (for a check that missed, the same words expected).
+            const { a: fa, what, kind } = failSig;
+            const key = `${fa.action}|${String(what).trim().toLowerCase()}|${spot}|${String(kind).trim().toLowerCase()}`;
+            const times = (sameFails.get(key) ?? 0) + 1; sameFails.set(key, times);
+            const shown = what ? JSON.stringify(maskSecrets(String(what)).slice(0, 60)) : spot ? `the spot at ${spot}` : String(fa.action).replace(/_/g, " ");
+            if (times >= 3) throw new StopTask(`I keep failing at ${shown}, so I've stopped rather than try it again. Tell me another way to do it, or do that step yourself.`);
+            if (times === 2) history.push(`- This same step has failed twice (${fa.action} ${shown}): don't try it again; use another way (keyboard, a menu, a different name) or ask the user.`);
+          }
           if (zoomNext) {} // the close-up is the next look
           else if (badLine) {} // the model wrote a line badly; the screen held no surprise, so no screenshot for it
           else if (textLook) await helper.once("screen_settled", FAST() ? 500 : 1500);
@@ -3806,9 +3914,13 @@ const agent = {
       const unheard = this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
       if (unheard) m.unheard = true;
       if (!m.dry && !m.guide) this.prevTurn = { acted: m.steps > 0, woke: this.voiceTurn?.woke !== false, at: Date.now() };
-      // A takeover pauses: "continue" in the next 5 minutes carries the task on (see RESUME_RE).
-      if (/^You took over/.test(say) && !m.dry && !m.guide && !selfTest.running)
-        resumable = { task: task.split("\n(You were doing this task when the user took over")[0], done: history.filter((h) => h.startsWith("- ")).slice(-12), at: Date.now() };
+      // A takeover pauses: "continue" in the next 5 minutes carries the task on (see RESUME_RE). So
+      // does a task that ran out of plans ("That's taking too long. … Say continue") or hit an error.
+      const why = /^You took over/.test(say) ? "takeover" : !canResume(this, m) ? null
+        : /^That's taking too long\. /.test(say) ? "budget" : /^Something went wrong/.test(say) ? "error" : null;
+      if (why && !m.dry && !m.guide && !selfTest.running)
+        resumable = { task: task.split(RESUME_MARK)[0], at: Date.now(), why,
+          done: history.filter((h) => h.startsWith("- ") && !/FAILED|: expected ".*", not found$|^- (This same step|The screen did change|Claimed done)/.test(h)).slice(-12) };
       ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
       if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
@@ -3817,11 +3929,11 @@ const agent = {
       }
       planSteps = { done: 0, total: 0 };
       if (!m.dry && !m.guide && !selfTest.running) {
-        const failedTask = /^(Something went wrong|I'm stuck|Helper|Stopped|You took over|Okay, I didn't do that|That's taking too long)/.test(say);
+        const failedTask = /^(Something went wrong|I'm stuck|I keep failing|Helper|Stopped|You took over|Okay, I didn't do that|That's taking too long)/.test(say);
         pillFx(failedTask ? "fail" : m.steps > 0 || m.macro ? "done" : "");
         if (m.steps > 0 && !failedTask) lastRunTask = task.split("\n")[0].slice(0, 200);
       }
-      if (/^(Something went wrong|I'm stuck|Helper)/.test(say)) { errorUntil = Date.now() + 4000; errorText = say.startsWith("I'm stuck") ? "Stuck" : "Something went wrong"; }
+      if (/^(Something went wrong|I'm stuck|I keep failing|Helper)/.test(say)) { errorUntil = Date.now() + 4000; errorText = /^I('m stuck| keep failing)/.test(say) ? "Stuck" : "Something went wrong"; }
       if (fabOn) bubble(unheard ? NOT_HEARD : say, Math.min(9000, 2500 + (unheard ? NOT_HEARD : say).length * 50));
       lastDoneAt = Date.now(); if (!unheard) earcon(/^Stopped/.test(say) ? "stop" : "done");
       if (panelWasOpen && !$("confirm").classList.contains("show")) setTimeout(() => { if (!this.running && fabOn) setFab(false); }, 1500);
@@ -3873,12 +3985,15 @@ const agent = {
         signal: this.ctrl.signal, pointer: this.pointer, onLine: (l) => { if (l.thought) header = l; else if (l.do && l.do.action !== "screenshot") steps.push(l.do); else if (l.end) end = l; } });
       m.modelMs += now() - t0;
       const items = [];
+      let opened = null;
       const lines = steps.map((a, i) => {
-        const risk = stepRisk(a, obs, header.risk, task);
+        if (a.action === "open_app") opened = a.name;
+        const refused = stepRefusal(a, obs, opened);
+        const risk = refused ? null : stepRisk(a, obs, header.risk, task, { opened, prev: steps[i - 1] });
         const d = describeStep(a, obs);
         const f = a.element ? obs.elements.find((e) => e.id === a.element)?.frame : a.coordinate ? targetFrame(a) : null;
         if (f) items.push(f.length === 4 ? { shape: "box", frame: f.map(Number), step: i + 1, text: d.slice(0, 40) } : { shape: "number", at: f, step: i + 1, text: d.slice(0, 40) });
-        return `${i + 1}. ${d}${risk ? `  (would ask your OK: ${risk})` : ""}`;
+        return `${i + 1}. ${d}${refused ? `  (would refuse: ${refused})` : risk ? `  (would ask your OK: ${risk})` : ""}`;
       });
       if (items.length) await helper.call("draw", { items, ms: 60000, clear: true }).catch(() => {});
       lines.forEach((l) => ui.log(`dry run ${l}`));
@@ -3997,7 +4112,15 @@ const QUEUE_CLEAR = /^(?:clear|empty|cancel|drop) (?:the |my )?queue[.!]?$/i;
 // Taking over the mouse pauses a task (idea from Benson, MIT): for 5 minutes "continue" carries it on
 // from the screen as it is, told what was already done.
 const RESUME_RE = /^(?:(?:ok(?:ay)?|alright|now|yes|yeah)[,\s]+)?(?:(?:you can |please )?(?:continue|carry on|keep going|go on|go ahead|resume|go back to it|finish it|finish that)(?: please| now| then)?|(?:you can )?(?:continue|carry on) (?:with )?(?:it|that|what you were doing|the task))[.!]?$/i;
-let resumable = null; // { task, done: ["- step ok" …], at } after a takeover
+let resumable = null; // { task, done: ["- step ok" …], at, why } after a takeover, a task out of plans, or an error
+// The note a resumed task carries (and the old one is cut at, so notes don't pile up).
+const RESUME_MARK = "\n(You were doing this task when ";
+const RESUME_WHY = { takeover: "the user took over the mouse, and you paused",
+  budget: "it took too many plans and you stopped to ask; this is a fresh start, so don't repeat what didn't work",
+  error: "something went wrong and you stopped" };
+// Only a task the user can carry on by saying "continue": not a dry run, a guide, the self-test, an
+// agent's task, or when a queued task is about to start (which would drop it anyway).
+const canResume = (ag, m) => !m.dry && !m.guide && !selfTest.running && !ag.fromAgent && !taskQueue.length;
 const QUEUE_GO = /^(?:go on|carry on|continue|resume)(?: with (?:the )?(?:queue|rest))?[.!]?$/i;
 const SCHED_LIST = /^(?:what(?:'s| is) (?:scheduled|on (?:the|my) schedule)|(?:list|show)(?: me)? (?:my |the )?schedules?)\??$/i;
 const SCHED_CANCEL = /^(?:cancel|delete|remove|stop) (?:the )?(?:schedule(?:d task)? |task )?(?:number |#)?(\d+)[.!]?$/i;
@@ -4144,8 +4267,8 @@ async function queueCommand(task, running) {
   if (QUEUE_GO.test(t) && queuePaused && taskQueue.length) { queuePaused = false; setTimeout(drainQueue, 200); return answer("Going on."); }
   if (RESUME_RE.test(t) && resumable && Date.now() - resumable.at < 300000) {
     const r = resumable; resumable = null;
-    const go = `${r.task}\n(You were doing this task when the user took over the mouse, and you paused. Now they say "${t}": carry on from the screen as it is now.${r.done.length ? ` Already done, don't redo:\n${r.done.join("\n")}` : ""})`;
-    await logAction({ task: t, say: "Going on.", stats: "resume after takeover" });
+    const go = `${r.task}${RESUME_MARK}${RESUME_WHY[r.why] ?? RESUME_WHY.takeover}. Now they say "${t}": carry on from the screen as it is now.${r.done.length ? ` Already done, don't redo:\n${r.done.join("\n")}` : ""})`;
+    await logAction({ task: t, say: "Going on.", stats: r.why === "takeover" ? "resume after takeover" : r.why === "budget" ? "resume after too many plans" : "resume after an error" });
     setTimeout(() => agent.run(go), 50);
     return true;
   }
@@ -4778,15 +4901,56 @@ const NOT_HEARD = "Didn't catch that. Say it again?";
 // it count when a request follows; a few more count only said alone, where a mistake costs little.
 const WAKE_NAMES = "tact|tacked|tack|tak|tackt|takt|tacit|tagged|taxed|tax|tactic|tucked|tuck|duck|ducked|dact|tech|deck|tact's|doug|dug|dag|dog|tag|dock|duct";
 const WAKE_ALONE = "that|tat|tap|dad|dak|tight|text|top|touched|tough|doc|dot";
-const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|okay|ok|yo|oi|a)[\\s,.!]+)(?:(?:${WAKE_NAMES})\\b[\\s,.!?…:;-]*(.*)|(?:${WAKE_ALONE})[\\s,.!?…]*()$)`, "i");
-const wakeRest = (m) => (m[1] ?? m[2] ?? "").trim();
+// The words that start a request to it ("open …", "can you …"): after the name said alone ("Tact, open …")
+// and after a sound-alike that followed "a" or "okay" (below).
+const REQUEST_WORDS = "please|can|could|would|will|open|close|quit|click|press|go|show|scroll|make|type|write|find|search|look|play|pause|stop|mute|turn|set|put|move|take|tell|what|what's|whats|where|how|why|who|read|start|send|reply|delete|copy|paste|save|zoom|switch|help|check|run|do|give|bring|let's|lets|undo|summarize|explain";
+// "A" and "okay" begin ordinary sentences, and the sound-alikes are ordinary words ("a dog ran across
+// the road", "okay, tech support said to restart it", "a tax refund is coming"). After those two, a
+// sound-alike wakes Tact only said alone or followed by a request ("Okay, duck, open Safari"; "can",
+// "will" … only as "can you …": "a dog can run" is not one). Only the name's own spellings wake it
+// whatever follows. After "hey" or "hi" nothing changes ("Hey, Doug.", "Hey duck open the notes app").
+const WAKE_STRONG = "tact|tacked|tackt|takt|tact's";
+const WAKE_SOFT = WAKE_NAMES.split("|").filter((n) => !WAKE_STRONG.split("|").includes(n)).join("|");
+const SOFT_REQUEST = `(?:(?:can|could|would|will)\\s+you\\b|(?!(?:can|could|would|will)\\b)(?:${REQUEST_WORDS})(?![\\w'-]))`;
+const WAKE_RE = new RegExp(`^(?:(?:hey|hi|hello|yo|oi)[\\s,.!]+(?:(?:${WAKE_NAMES})\\b[\\s,.!?…:;-]*(.*)|(?:${WAKE_ALONE})[\\s,.!?…]*()$)` +
+  `|(?:okay|ok|a)[\\s,.!]+(?:(?:${WAKE_STRONG})\\b[\\s,.!?…:;-]*(.*)|(?:${WAKE_SOFT})(?:[\\s,.!?…]*()$|\\b[\\s,.!?…:;-]*(${SOFT_REQUEST}.*))|(?:${WAKE_ALONE})[\\s,.!?…]*()$))`, "i");
+const wakeRest = (m) => (m.slice(1).find((x) => x != null) ?? "").trim();
 // "Uh, mute." is "mute": sounds and little words at the start are dropped before the voice commands are matched.
 const LEADING_FILLERS = /^(?:(?:uh+|um+|er+|erm|hmm+|so|oh|well|and|yeah|ok|okay|alright|now|just)[\s,.!…]+)+/i;
 // "Tact, open Safari": the name alone, first, then a comma or the start of a request, wakes it too (idea
 // from Benson, MIT). Only the name's own spellings: "duck" or "that" begin too many ordinary sentences.
 // A mention ("Tact is a good name", "the Tact app") doesn't wake it.
-const DIRECT_RE = /^(?:tact|takt|tackt)(?:\s*,\s*|\s+(?=(?:please|can|could|would|will|open|close|quit|click|press|go|show|scroll|make|type|write|find|search|look|play|pause|stop|mute|turn|set|put|move|take|tell|what|what's|whats|where|how|why|who|read|start|send|reply|delete|copy|paste|save|zoom|switch|help|check|run|do|give|bring|let's|lets|undo|summarize|explain)\b))(.+)$/i;
+const DIRECT_RE = new RegExp(`^(?:tact|takt|tackt)(?:\\s*,\\s*|\\s+(?=(?:${REQUEST_WORDS})\\b))(.+)$`, "i");
 const LEADING_SOUNDS = /^(?:(?:uh+|um+|er+|erm|hmm+|oh|so|well|and)[\s,.!…]+)+/i; // (keeps "okay", which can start "Okay Tact")
+// "Sorry. Hey Tact, open Safari.", "Okay so hey Tact open Safari": the wake phrase after a sentence
+// that came before it, or after "okay so". There only the name's own spellings (or a wake this Mac
+// learned) count, so the sound-alikes stay strict. What came before it is dropped, as ever (only
+// while waiting for "Hey Tact": awake, the whole sentence goes on as before).
+const WAKE_LATE_RE = /^(?:(?:hey|hi|hello|okay|ok|yo|oi|a)[\s,.!]+)(?:tact|takt|tackt)\b[\s,.!?…:;-]*(.*)$/i;
+function lateWake(text) {
+  const t = String(text ?? "").trim();
+  const tails = [t.replace(LEADING_FILLERS, "")];
+  for (const m of t.matchAll(/[.!?;]+\s+/g)) tails.push(t.slice(m.index + m[0].length));
+  for (const x of tails) for (const y of [x.replace(LEADING_SOUNDS, "").trim(), x.replace(LEADING_FILLERS, "").trim()]) {
+    if (!y) continue;
+    const m = y.match(WAKE_LATE_RE); if (m) return m[1].trim();
+    const l = learnedWake(y); if (l != null) return l;
+  }
+  return null;
+}
+// "Stop", said as the whole thing: "Stop.", "Okay, stop.", "Please stop.", "No, stop!", "Wait.", "Stop it
+// now, Tact." When nothing runs, "stop the music" or "stop sharing" is a task. While a task runs, a
+// sentence that starts with a strong word (stop, cancel, abort, halt) stops it too: "stop typing",
+// "stop, that's the wrong window", even before the sentence ends (stopHeard). Never "don't stop",
+// "click the stop button" or "stop button" (what to click: a correction). "Wait", "hold on", "pause"
+// and "never mind" stop only said alone: with more words they begin corrections ("wait, the blue one").
+const STOP_LEAD = "(?:(?:okay|ok|no|nope|please|uh+|um+|er+|erm|hmm+|oh|so|well|and|yeah|alright|hey|tact|now|just)[\\s,.!…]+)*(?:please\\s+)?";
+const STOP_TAIL = "(?:[\\s,.!…]+(?:now|please|it|tact|right now|a (?:second|sec|minute|moment)))*[\\s.!?…]*$";
+const STOP_ANY = "stop|cancel|abort|halt|pause|wait|hold on|never ?mind";
+const STOP_RE = new RegExp(`^${STOP_LEAD}(?:${STOP_ANY})(?:[\\s,.!…]+(?:${STOP_ANY}))*${STOP_TAIL}`, "i");
+const STOP_START_RE = new RegExp(`^${STOP_LEAD}(?:stop|cancel|abort|halt)\\b(?!-)(?![\\s,.!…]+(?:button|sign|icon|key|watch|symbol|bar|light)s?\\b)`, "i");
+// running: a task runs, so a sentence starting with a strong word counts too.
+const isStop = (t, running = false) => { const x = String(t ?? "").trim(); return STOP_RE.test(x) || (running && STOP_START_RE.test(x)); };
 // Loose ways to say it count too (owner's Mac, 19 Dec: "put yourself on mute" got "I can't mute
 // just myself"). Only phrasings about Tact itself: "can you mute?" is about the Mac's sound.
 const MUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*|(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:just\s+)?(?:mute yourself|(?:put|set) yourself (?:on|to) mute|go on mute|go quiet|stay quiet|keep quiet|be quiet|stop listening(?: to me)?|turn yourself off|switch yourself off|turn (?:off )?your (?:mic|microphone)(?: off)?|turn off your (?:mic|microphone))(?:[\s,]+(?:please|now|for now|for a (?:bit|while|minute)|tact))*[\s.!?]*)$/i;
@@ -4891,10 +5055,28 @@ function partialAnswer(text) {
   partialAnswered = true; partialAnsweredAt = Date.now();
   voiceAnswer(text);
 }
+// While a task runs, words heard so far that start with "stop" (or "okay, stop", "cancel") stop it
+// without waiting for the end of the sentence: 0.4 s after they are first heard, the time for a
+// "button" that would make it something to click. More words after the stop word ("stop typing")
+// keep it armed. Once: the sentence's end then only clears what was heard.
+let stopHeardAt = 0, stopSoon = null;
+function stopHeard(text) {
+  const t = String(text ?? "").replace(LEADING_SOUNDS, "").trim(), w = t.match(WAKE_RE);
+  if (!agent.running || echoesLastReply(text) || !STOP_START_RE.test(w ? wakeRest(w) : t)) { clearTimeout(stopSoon); stopSoon = null; return false; }
+  if (stopSoon) return true; // armed already: "stop" became "stop typing"
+  stopSoon = setTimeout(() => {
+    stopSoon = null;
+    if (!agent.running) return;
+    clearTimeout(heardTimer); heardTimer = null; heardBuf = ""; $("cmd").value = ""; spec?.ctrl.abort(); spec = null;
+    stopHeardAt = Date.now(); agent.stop("Stopped: you said stop.");
+  }, 400);
+  return true;
+}
 helper.on("stt_partial", ({ text }) => {
   if (!listening) return;
   if (wakeTraining) return;
   if (waiting()) { partialAnswer(text ?? ""); return; }
+  if (stopHeard(text)) return;
   const w = String(text ?? "").match(WAKE_RE), lw = w ? null : learnedWake(text);
   if (!awake() && !w && lw == null) return; // waiting for "Hey Tact": nothing is shown, planned or sent anywhere
   const shown = w ? wakeRest(w) : lw ?? text;
@@ -4984,9 +5166,12 @@ helper.on("stt_level", ({ rms }) => {
 // People pause mid-sentence ("open the apps … folder"). The helper reports a sentence after 600 ms
 // of quiet; here pieces are collected until the user has really finished: 0.9 s after a piece
 // that ends like a sentence, 1.6 s after one that doesn't, and any new speech extends the wait.
-// "Stop" acts at once; fillers alone ("um", "yeah") are dropped.
+// "Stop" acts at once; fillers alone ("um", "yeah") are dropped, except as the answer to Tact's open
+// question: after "Shall I open it?", "Yes." or "Okay." is the answer (and "No." always got through).
 let heardBuf = "", heardTimer = null;
 const FILLER = /^(um+|uh+|erm*|hmm+|yeah|yes|yep|okay|ok|so|and|or|like|well|right)[\s.,!?…]*$/i;
+const SHORT_ANSWER = /^(?:(?:yes|yeah|yep|okay|ok|right|sure)[\s.,!?…]*)+(?:please[\s.,!?…]*)?$/i;
+const answersQuestion = (text) => !agent.running && !!pendingQuestion && Date.now() - pendingQuestion.at <= 120000 && SHORT_ANSWER.test(text);
 const ENDS_SENTENCE = /[.!?]["')\]]?\s*$/;
 // How long to wait, after the helper's own pause, before acting on what was heard (idea from Benson,
 // MIT): a command Tact runs at once (a scroll, a remembered task) 0.25 s; words that clearly carry on
@@ -5002,6 +5187,7 @@ helper.on("stt_utterance", ({ text }) => {
   text = (text || "").trim().replace(/^[,.…\s]+/, "");
   if (!text || !listening) return; // (a sentence finished just as the microphone was closed)
   if (wakeTraining) { wakeSample(text); return; }
+  clearTimeout(stopSoon); stopSoon = null; // (the whole sentence decides now)
   // The end of a sentence whose "do it" / "cancel" already answered (partialAnswer): not a task.
   if (partialAnswered) { partialAnswered = false; if (Date.now() - partialAnsweredAt < 8000) { ui.log(`(already answered: ${text})`); return; } }
   // "Mute" first: it works awake or not, and is never a task.
@@ -5011,11 +5197,15 @@ helper.on("stt_utterance", ({ text }) => {
   const w = text.replace(LEADING_SOUNDS, "").trim().match(WAKE_RE);
   const lw = w ? null : learnedWake(text);
   const dw = w || lw != null ? null : text.replace(LEADING_SOUNDS, "").trim().match(DIRECT_RE);
-  if (w || lw != null || dw) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw; wakeUp(!!rest); text = rest; if (!text) return; }
+  const late = w || lw != null || dw || awake() ? null : lateWake(text); // (awake: the whole sentence is the task, as before)
+  if (w || lw != null || dw || late != null) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw ?? late; wakeUp(!!rest); text = rest; if (!text) return; }
   else if (!awake() && /^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) ui.log(`heard "${bare.split(/\s+/).slice(0, 2).join(" ")}" while waiting: not the wake phrase`);
   if (voiceAnswer(text)) { if (WAKE()) awakeUntil = Date.now() + AWAKE_MS; return; }
-  if (/^(stop|cancel|hold on|never ?mind|pause)\b[\s.!]*$/i.test(text) || /^stop\b/i.test(text)) {
-    clearTimeout(heardTimer); heardBuf = ""; $("cmd").value = ""; agent.stop("Stopped: you said stop."); return;
+  const stoppedSoon = Date.now() - stopHeardAt < 8000; // (the sentence's start already stopped the task: stopHeard)
+  if (isStop(text, agent.running || stoppedSoon)) {
+    clearTimeout(stopSoon); stopSoon = null; clearTimeout(heardTimer); heardBuf = ""; $("cmd").value = "";
+    if (agent.running || !stoppedSoon) agent.stop("Stopped: you said stop.");
+    stopHeardAt = 0; return;
   }
   if (!awake()) { // waiting for "Hey Tact": dropped here, on this Mac (only that something was heard is logged)
     if (!/^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) logAction({ ui: `heard ${text.split(/\s+/).length} word(s) while waiting: not the wake phrase` });
@@ -5076,7 +5266,7 @@ function scheduleHeard(ms) {
     heardTimer = null;
     const text = heardBuf.trim(); heardBuf = ""; $("cmd").value = ""; pillLive = ""; // taken: the live line starts empty for the next thing said
     const woke = heardWoke || !WAKE(); heardWoke = false;
-    if (!text || FILLER.test(text) || text.split(/\s+/).filter((w) => !FILLER.test(w)).length === 0) return;
+    if (!text || ((FILLER.test(text) || text.split(/\s+/).filter((w) => !FILLER.test(w)).length === 0) && !answersQuestion(text))) return;
     if (echoesLastReply(text)) { ui.log(`ignored (my own reply): ${text}`); return; }
     ui.log(`heard: ${text}`);
     caption(text, "you");

@@ -142,7 +142,7 @@ enum Stroke {
                                     : Int(min(3000, max(180, length(pts) / 0.7)))) // ~700 pt/s
         try Hands.glide(to: first, state)
         func ev(_ t: CGEventType, _ p: CGPoint) throws {
-            let e = try Hands.mouse(t, p, .left); if !flags.isEmpty { e.flags = flags }
+            let e = try Hands.mouse(t, p, .left); e.flags = flags // [] unless asked for: a held key must not leak in
             // Sent straight to an app, an event has to say itself that it belongs to one press.
             if Hands.targetPid != nil, t != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: 1) }
             Hands.post(e)

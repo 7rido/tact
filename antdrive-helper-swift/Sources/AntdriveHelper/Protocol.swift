@@ -18,7 +18,7 @@ import CoreGraphics
 import Foundation
 
 let protocolVersion = 1
-let helperVersion = "0.16.2-swift"
+let helperVersion = "0.16.3-swift"
 let notExecuted = "Not executed: an earlier computer action in this turn failed."
 
 final class HelperState {
