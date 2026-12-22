@@ -889,6 +889,49 @@ final class Pill {
         savePosition()
     }
 
+    /// pill {place, display}: a spot in words (top, bottom, left, right, middle, and their corners; "away": the
+    /// corner farthest from the pointer; "": where it is now) on this display, the next one or the main one.
+    func place(_ spot: String, display: String?) {
+        if !panel.isVisible { apply(animated: false) }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        let g = shownFrame.insetBy(dx: GlassView.pad, dy: GlassView.pad)
+        let here = screen(at: NSPoint(x: g.midX, y: g.midY))
+        var s = here
+        if display == "next", let i = screens.firstIndex(of: here) { s = screens[(i + 1) % screens.count] }
+        else if display == "main" { s = screens[0] }
+        let v = s.visibleFrame, h0 = here.visibleFrame, m = Self.margin, w = g.width, h = g.height
+        let words = spot.lowercased()
+        // By default the same place relative to the display (moving to another one keeps the spot).
+        var cx = v.minX + (g.midX - h0.minX) / max(h0.width, 1) * v.width
+        var cy = v.minY + (g.midY - h0.minY) / max(h0.height, 1) * v.height
+        let left = v.minX + m + w / 2, right = v.maxX - m - w / 2, top = v.maxY - m - h / 2, bottom = v.minY + m + h / 2
+        if words == "away" {
+            let p = NSEvent.mouseLocation
+            let corners = [NSPoint(x: left, y: top), NSPoint(x: right, y: top), NSPoint(x: left, y: bottom), NSPoint(x: right, y: bottom)]
+            let far = corners.max { hypot($0.x - p.x, $0.y - p.y) < hypot($1.x - p.x, $1.y - p.y) }!
+            cx = far.x; cy = far.y
+        } else if !words.isEmpty {
+            let named = words.contains("left") || words.contains("right") || words.contains("top") || words.contains("bottom")
+            cx = words.contains("left") ? left : words.contains("right") ? right : (named ? cx : v.midX)
+            cy = words.contains("top") ? top : words.contains("bottom") ? bottom : (named ? cy : v.midY)
+            if words.contains("middle") || words.contains("center") || words.contains("centre") {
+                if !(words.contains("left") || words.contains("right")) { cx = v.midX }
+                if !(words.contains("top") || words.contains("bottom")) { cy = v.midY }
+            }
+        }
+        cx = min(max(cx, left), right); cy = min(max(cy, bottom), top)
+        settle(glass: NSRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h))
+    }
+
+    /// pill {reset}: where and how big it first was (the main display's bottom right, normal size).
+    func resetPlace() {
+        alignLeft = false; anchor = defaultAnchor(); avoid = []; dodge = nil
+        userScale(1, final: true)
+        apply(animated: true)
+        savePosition()
+    }
+
     /// A size set by hand (the knob, Option-drag, a pinch, or pill {user_scale}): in 5% steps, within
     /// Pill.scaleRange. `final`: the gesture ended; the page is told, so its slider follows.
     func userScale(_ s: CGFloat, final: Bool) {
@@ -991,6 +1034,10 @@ final class Pill {
                 settle(glass: NSRect(x: c.x - g.width / 2, y: c.y - g.height / 2, width: g.width, height: g.height))
             }
             if let u = (a["user_scale"] as? NSNumber)?.doubleValue { userScale(CGFloat(u), final: true) }
+            // Asked in plain words ("move your button to the top right", "… to the other screen", "get out of
+            // the way", "reset your button"): place {spot, display}, reset.
+            if (a["reset"] as? Bool) == true { resetPlace() }
+            if a["place"] != nil || a["display"] != nil { place(a["place"] as? String ?? "", display: a["display"] as? String) }
             if let g = a["guide"] as? Bool { guideMode = g }
             if let s = a["state"] as? String { setState(s) }
             if let f = a["fast"] as? Bool { fastMode = f }

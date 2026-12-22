@@ -65,6 +65,23 @@ g = F(h)["glass"]
 t("with pill_snap on, a drop mid-screen goes to the nearer side", abs(g[0] - V[0] - 16) < 1.5 and abs(g[1] + g[3] / 2 - cy) < 1.5, g)
 h.call("settings", {"pill_snap": False})
 
+# 4b. Asked in words ("move your button to the top right" …): pill {place, display}, and {reset}.
+def edges(g): return (g[0] - V[0], V[0] + V[2] - (g[0] + g[2]), g[1] - V[1], V[1] + V[3] - (g[1] + g[3]))  # left, right, top, bottom gaps
+h.call("pill", {"place": "top right"}); time.sleep(0.5); g = F(h)["glass"]; L, R, T, B = edges(g)
+t("place top right: 16 pt from the right and the top", abs(R - 16) < 1.5 and abs(T - 16) < 1.5, g)
+h.call("pill", {"place": "bottom left"}); time.sleep(0.5); g = F(h)["glass"]; L, R, T, B = edges(g)
+t("place bottom left: 16 pt from the left and the bottom", abs(L - 16) < 1.5 and abs(B - 16) < 1.5, g)
+h.call("pill", {"place": "middle"}); time.sleep(0.5); g = F(h)["glass"]
+t("place middle: the middle of the screen", near([g[0] + g[2] / 2, g[1] + g[3] / 2], [V[0] + V[2] / 2, V[1] + V[3] / 2], 2), g)
+h.call("pill", {"place": "away"}); time.sleep(0.5); g = F(h)["glass"]; L, R, T, B = edges(g)
+t("place away: a corner of the screen", min(L, R) < 17.5 and min(T, B) < 17.5 and inside(g, V), g)
+h.call("pill", {"place": "", "display": "next"}); time.sleep(0.5); g = F(h)["glass"]
+t("the next display (this Mac may have one): it stays on a screen", f["built"] and g[2] > 0, g)
+n0 = len(events(h, "pill_resized"))
+h.call("pill", {"user_scale": 1.5}); time.sleep(0.3); h.call("pill", {"reset": True}); time.sleep(0.5)
+f = F(h); g = f["glass"]; L, R, T, B = edges(g); rs = events(h, "pill_resized")[n0:]
+t("reset: back at the bottom right, normal size, and the page told the size", abs(R - 16) < 1.5 and abs(B - 16) < 1.5 and rs and rs[-1].get("scale") == 1, (g, rs[-1:] if rs else rs))
+
 # 5. Resizing by hand: 5% steps within 75%..250%, the page told once at the end, never on its own settings.
 n0 = len(events(h, "pill_resized"))
 h.call("pill", {"user_scale": 1.62}); time.sleep(0.4)
