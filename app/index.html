@@ -2929,6 +2929,14 @@ beside it and a reply bubble above it. You CAN change how big you are, so never 
   When they mean the text in an app or a document, act in that app as usual.
 - When they don't say which part or which way, and the conversation doesn't tell, ask once.
 - It needs no "check" and no screenshot. Do it and set done true; the user is told exactly what changed.
+You CAN move yourself, so never say you can't: {"do":{"action":"place_button","spot":"top right"}} puts your button at a
+spot of the screen ("top", "bottom", "left", "right", "middle" and their corners; "away": the corner farthest from the pointer),
+and "display": "next" or "main" moves it to another screen. Use it when the user wants YOUR button or bubble somewhere else or
+out of their way. When they mean a button in an app, act in that app as usual.
+You CAN switch some of your own settings: {"do":{"action":"tact_setting","name":"live view","on":true}}. Only these names:
+"long plans", "screen reading", "window pictures", "live view", "quick start", "wake phrase", "fastest speed", "button hidden",
+"button snapping". Use it when the user asks for one of them. Never anything else: file access, the Chrome connection, a trusted
+planner and the like are switched only by the user themselves, in Settings or with their own words ("turn on file access").
 You CAN stop listening too, so never say you can't mute or switch yourself off: {"do":{"action":"quiet"}} stops
 listening until the user wakes you with the wake phrase again (with the wake phrase off, it turns your microphone off). Use it when
 they want YOU quiet, muted or off for now; when they mean the Mac's sound, mute the Mac as usual.`; };
@@ -3075,16 +3083,21 @@ let pillAside = false, pillHomeTimer = null;
 // "show your button", "reset your button". No model: the button is Tact's own, and nothing here acts on an app.
 // "your button" / "Tact's button", or a word only Tact's own can mean ("the bubble", "the floating button"):
 // "move the button to the left" in a design app is about that app's button, and goes to the planner.
-const BTN_WORD = String.raw`(?:(?:your|tact'?s)\s+(?:floating\s+|little\s+)?(?:button|bubble|pill|orb|dot)|(?:the\s+|that\s+)?(?:floating\s+button|bubble|pill|orb))`;
+const BTN_WORD = String.raw`(?:(?:your|tact'?s)\s+(?:floating\s+|little\s+)?(?:button|bubble|pill|orb|dot)s?|(?:the\s+|that\s+)?(?:floating\s+buttons?|bubbles?|pills?|orbs?))`;
 const BTN_MOVE_RE = new RegExp(String.raw`^(?:please\s+)?(?:can you\s+|could you\s+)?(?:move|put|place|take|send|drag|bring|shift|stick|park)\s+(?:yourself|${BTN_WORD})\s*(.*?)[.!?]*$`, "i");
 const BTN_AWAY_RE = new RegExp(String.raw`^(?:please\s+)?(?:(?:get|move|go)\s+(?:${BTN_WORD}\s+)?(?:out of (?:the|my) way|away|aside)|(?:move|get)\s+${BTN_WORD}\s+out of (?:the|my) way)[.!?]*$`, "i");
 const BTN_SIZE_RE = new RegExp(String.raw`^(?:please\s+)?(?:make\s+)?${BTN_WORD}\s+(?:a\s+(?:bit|little|lot)\s+)?(bigger|larger|huge|smaller|tiny|small|normal(?: size)?|regular(?: size)?)[.!?]*$`, "i");
 const BTN_HIDE_RE = new RegExp(String.raw`^(?:please\s+)?(?:hide|minimi[sz]e|tuck away)\s+${BTN_WORD}[.!?]*$`, "i");
 const BTN_SHOW_RE = new RegExp(String.raw`^(?:please\s+)?(?:show|unhide|bring back)\s+${BTN_WORD}(?:\s+back)?[.!?]*$`, "i");
 const BTN_RESET_RE = new RegExp(String.raw`^(?:please\s+)?(?:reset\s+${BTN_WORD}|put\s+${BTN_WORD}\s+back(?:\s+where it was)?)[.!?]*$`, "i");
-function buttonCommand(text) {
+function buttonCommand(text, { running = false } = {}) {
   if (!PILL_17) return null;
-  const t = String(text ?? "").trim().replace(/^(?:hey\s+)?tact[,\s]+/i, "");
+  // Heard words come untidy: "Yeah. Move, move your bubble.", "you. Move your button to the."
+  let t = String(text ?? "").trim().replace(/^(?:hey\s+)?tact[,\s]+/i, "");
+  t = t.replace(/^(?:(?:yeah|yes|ok(?:ay)?|so|um+|uh+|you|and|now|please)[\s,.!]+)+/i, "");
+  t = t.replace(/^(\w+)[\s,.!]+\1\b/i, "$1"); // "move, move …"
+  // While a task runs, "go away" said alone is more likely "stop" than "move your button": only with the button named.
+  if (running && !new RegExp(BTN_WORD, "i").test(t)) return null;
   let m;
   if (BTN_RESET_RE.test(t)) return { args: { reset: true }, say: "Back to where it started." };
   if (BTN_AWAY_RE.test(t)) return { args: { place: "away" }, say: "Out of your way." };
@@ -3102,9 +3115,23 @@ function buttonCommand(text) {
     const display = /\b(?:other|next|second|another|external)\s+(?:screen|display|monitor)\b/.test(where) ? "next" : /\b(?:main|first|built-?in|laptop)\s+(?:screen|display|monitor)\b/.test(where) ? "main" : undefined;
     const spot = [/\b(?:top|upper|up)\b/.test(where) && "top", /\b(?:bottom|lower|down)\b/.test(where) && "bottom", /\bleft\b/.test(where) && "left", /\bright\b/.test(where) && "right",
       /\b(?:middle|center|centre)\b/.test(where) && "middle"].filter(Boolean).join(" ");
-    if (!spot && !display) return null; // ("move the button over here": a place Tact can't read from words)
+    // No place said ("move your bubble", "move your button to the…", cut off): out of the way, to the corner
+    // farthest from the pointer. "Over here" and the like name a place words can't: the planner asks.
+    if (!spot && !display) return /\b(?:here|there|this|that)\b/.test(where) ? null : { args: { place: "away" }, say: "Moved out of the way. Say where, like top right, to put it somewhere else." };
     return { args: { place: spot, ...(display ? { display } : {}) }, say: "Moved." };
   }
+  return null;
+}
+// The planner's own switches (tact_setting): harmless ones only. What widens what Tact can reach or
+// read (file access, the Chrome connection, a trusted planner, provider pictures, out of sight) is left to
+// the user's own words and Settings, so text on a page can never talk the planner into it.
+const PLANNER_SETTINGS = ["long plans", "screen reading", "window pictures", "live view", "quick start", "wake phrase"];
+function tactSetting(name, on) {
+  const n = String(name ?? "").toLowerCase().trim();
+  if (PLANNER_SETTINGS.includes(n)) return setLab(n, !!on);
+  if (n === "fastest speed" || n === "speed") { setSpeed(on ? "fastest" : "default"); return on ? "Fastest speed on." : "Normal speed."; }
+  if (n === "button hidden") { prefs.pillHidden = !!on; savePrefs(); pushPill(); return on ? "My button is hidden: it comes back while I work or ask." : "My button is showing."; }
+  if (n === "button snapping" && PILL_17) { prefs.pillSnap = !!on; savePrefs(); applyA11y(); return on ? "My button snaps to the sides again." : "My button stays wherever you put it."; }
   return null;
 }
 async function doButtonCommand(c) {
@@ -3365,7 +3392,7 @@ const agent = {
   // (Every way out of here lets go of hands held while the user talked: see holdHands.)
   correct(text) {
     if (!this.running) { releaseHands("not running"); return this.run(text); }
-    const bc = !this.fromAgent && buttonCommand(text);
+    const bc = !this.fromAgent && buttonCommand(text, { running: true });
     if (bc) { releaseHands("carry on"); doButtonCommand(bc); return; } // ("get out of the way" during a task: the task goes on)
     try { this.correctInner(text); } finally { releaseHands(this.inbox.length ? "you corrected it" : "carry on"); }
   },
@@ -3395,6 +3422,8 @@ const agent = {
       }
       if (a.action === "appearance") { if (!setLook(lookOf(a))) return false; m.steps++; did.push("appearance"); continue; }
       if (a.action === "quiet") { goQuiet("you asked me to be quiet"); m.steps++; continue; }
+      if (a.action === "tact_setting") { if (!tactSetting(a.name, a.on)) return false; m.steps++; continue; }
+      if (a.action === "place_button") { if (!PILL_17) return false; await doButtonCommand({ args: { place: String(a.spot ?? "away"), ...(["next", "main"].includes(a.display) ? { display: a.display } : {}) } }); m.steps++; continue; }
       if (a.action === "files") return false; // never remembered, never replayed
       if (a.action === "open_app" && macro.shown) { const o = await observe({ image: false }); if (o.app?.name === a.name) continue; }
       if (a.action === "user_turn") throw new StopTask(a.text || "This part is yours. Tell me to go on when it's done.");
@@ -4158,6 +4187,20 @@ const agent = {
             goQuiet("you asked me to be quiet"); await logAction({ quiet: true });
             m.steps++; if (m.firstActionAt == null) m.firstActionAt = now() - m.start;
             trace.push({ do: a }); history.push("- quiet ok: not listening until the wake phrase"); return;
+          }
+          if (a.action === "tact_setting") {
+            const said = tactSetting(a.name, a.on);
+            await logAction({ tact_setting: String(a.name ?? "").slice(0, 40), on: !!a.on, ok: !!said });
+            if (!said) { failed = `step ${n} tact_setting: "${String(a.name ?? "").slice(0, 40)}" isn't one Tact may switch itself`; history.push(`- tact_setting FAILED: only ${PLANNER_SETTINGS.join(", ")}, fastest speed, button hidden, button snapping`); return; }
+            m.steps++; if (m.firstActionAt == null) m.firstActionAt = now() - m.start;
+            trace.push({ do: a }); history.push(`- tact_setting ok: ${said}`); lookSaid.push(said); return;
+          }
+          if (a.action === "place_button") { // the planner's way to move Tact's own button (Mac helper 0.17+)
+            const spot = String(a.spot ?? "away").toLowerCase().replace(/[^a-z ]/g, " ").trim(), display = ["next", "main"].includes(a.display) ? a.display : undefined;
+            if (!PILL_17) { failed = `step ${n} place_button: this helper can't move the button`; history.push("- place_button FAILED: the button can only be dragged here"); return; }
+            await doButtonCommand({ args: { place: spot, ...(display ? { display } : {}) } });
+            m.steps++; if (m.firstActionAt == null) m.firstActionAt = now() - m.start;
+            trace.push({ do: a }); history.push(`- place_button ok: ${spot || "same spot"}${display ? ` on the ${display} display` : ""}`); return;
           }
           if (a.action === "appearance") {
             const said = setLook(lookOf(a));
