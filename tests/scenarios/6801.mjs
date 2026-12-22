@@ -1,6 +1,6 @@
 // Everyday keys run at once with no model call ("next tab", "copy", "zoom in" ...), and never ask.
 // Sentences that only start the same way, and cut, paste, redo and a bare "forward", go to the planner.
-export default async ({ a, t, sleep, J, acts, prompts, emit }) => {
+export default async ({ a, t, sleep, J, E, filler, acts, prompts, emit }) => {
   await sleep(300);
   const plan = () => J({ thought: "the planner's turn", risk: "none" }, { end: true, done: true, say: "Done." });
   const keysOf = (from) => acts.slice(from).flatMap((x) => x.actions).filter((x) => x.action === "key").map((x) => x.text);
@@ -27,6 +27,12 @@ export default async ({ a, t, sleep, J, acts, prompts, emit }) => {
     ["zoom in", "cmd+="], ["zoom out", "cmd+-"], ["reset zoom", "cmd+0"], ["minimize", "cmd+m"], ["press escape", "Escape"], ["Escape.", "Escape"]])
     await instant(task, [key]);
   await instant("zoom in, zoom in", ["cmd+=", "cmd+="]);
+  // A "Select all" checkbox on screen is what "select all" means there; one that only has "all" in its name isn't.
+  globalThis.__obsHook = (o) => ({ ...o, app: { name: "Safari", pid: 3, bundle_id: "com.example.Safari" }, elements: [E("e1", "CheckBox", "Select all"), ...filler] });
+  let r = await run("select all"), clicks = acts.slice(-1)[0]?.actions?.[0];
+  t('"select all" with a "Select all" checkbox on screen clicks it (as on main), no model call', r.keys.length === 0 && clicks?.action === "left_click" && clicks?.element === "e1" && r.plans === 0, JSON.stringify({ ...r, clicks }));
+  globalThis.__obsHook = (o) => ({ ...o, app: { name: "Safari", pid: 3, bundle_id: "com.example.Safari" }, elements: [E("e1", "CheckBox", "Allow example cookies"), ...filler] });
+  await instant("select all", ["cmd+a"], "a page with an \"Allow example cookies\" checkbox");
   // In a terminal none of these runs a command (only Return or a paste does): no ask either.
   app("Terminal");
   for (const [task, key] of [["copy", "cmd+c"], ["select all", "cmd+a"], ["minimize", "cmd+m"], ["escape", "Escape"]]) await instant(task, [key], "Terminal");

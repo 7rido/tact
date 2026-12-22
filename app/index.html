@@ -1488,19 +1488,20 @@ const REPEATABLE = (a) => a.action === "scroll" || (a.action === "key" && (NAV_K
 // Everyday keys that change nothing for good, run at once (idea from the owner's other build).
 // Not cut or paste (they move text into a field or a chat: the planner, which asks first), not "redo"
 // (it also means "do the task again") and not a bare "forward" (in Mail that forwards a message).
-// [whole sentence, key, "browser": only in a browser (in Mail cmd+r replies) | "mac": not on Windows
-// (cmd+m is pressed as Ctrl+M there: Return in a console) | "again": "zoom in. zoom in." presses it twice]
+// [whole sentence, key, only when (screen), true: "zoom in. zoom in." presses it twice]
+const onWindows = () => hello?.os === "windows"; // (cmd is pressed as Ctrl there)
 const QUICK_KEYS = [
-  [/^(?:reload|refresh)(?:\s+(?:the|this)\s+(?:page|tab))?$/i, "cmd+r", "browser"],
-  [/^go forward$/i, "cmd+]", "browser"],
-  [/^next tab$/i, "ctrl+tab", "again"],
-  [/^previous tab$/i, "ctrl+shift+tab", "again"],
-  [/^select (?:all|everything)$/i, "cmd+a"],
-  [/^copy(?:\s+(?:this|that|it|the selection))?$/i, "cmd+c"],
-  [/^zoom in$/i, "cmd+=", "again"],
-  [/^zoom out$/i, "cmd+-", "again"],
+  [/^(?:reload|refresh)(?:\s+(?:the|this)\s+(?:page|tab))?$/i, "cmd+r", (o) => BROWSER_APP.test(o?.app?.name ?? "")], // in Mail cmd+r replies
+  [/^go forward$/i, "cmd+]", (o) => BROWSER_APP.test(o?.app?.name ?? "")],
+  [/^next tab$/i, "ctrl+tab", null, true],
+  [/^previous tab$/i, "ctrl+shift+tab", null, true],
+  // (a "Select all" checkbox on screen is what "select all" means there: the named-controls step clicks it)
+  [/^select (?:all|everything)$/i, "cmd+a", (o) => !o?.elements.some((e) => /^(ax)?checkbox$/i.test(e.role ?? "") && /^(select )?all$/i.test((e.label ?? "").trim()))],
+  [/^copy(?:\s+(?:this|that|it|the selection))?$/i, "cmd+c", (o) => !(onWindows() && isTerminal(o?.app?.name))], // Ctrl+C stops a command in a Windows console
+  [/^zoom in$/i, "cmd+=", null, true],
+  [/^zoom out$/i, "cmd+-", null, true],
   [/^(?:reset (?:the\s+)?zoom|actual size)$/i, "cmd+0"],
-  [/^minimi[sz]e(?:\s+(?:the|this)\s+window)?$/i, "cmd+m", "mac"],
+  [/^minimi[sz]e(?:\s+(?:the|this)\s+window)?$/i, "cmd+m", () => !onWindows()], // Ctrl+M is Return in a Windows console
   [/^(?:(?:press|hit)\s+)?(?:escape|esc)$/i, "Escape"],
 ];
 function tactic(task, obs) {
@@ -1522,8 +1523,8 @@ function tactic(task, obs) {
   if (/\b(and|then|search|find|type|write|for|to me|with)\b|,|;/i.test(t.replace(/^(switch to|go to)\s+/i, ""))) return null;
   let m;
   // (before named controls: "select all" is the key, not a checkbox whose name has "all" in it)
-  const quick = QUICK_KEYS.find(([re, , only]) => re.test(t) && (only !== "browser" || BROWSER_APP.test(obs?.app?.name ?? "")) && (only !== "mac" || hello?.os !== "windows"));
-  if (quick) return { say: "", actions: Array.from({ length: quick[2] === "again" ? Math.min(repeat, 5) : 1 }, () => ({ action: "key", text: quick[1] })) };
+  const quick = QUICK_KEYS.find(([re, , when]) => re.test(t) && (!when || when(obs)));
+  if (quick) return { say: "", actions: Array.from({ length: quick[3] ? Math.min(repeat, 5) : 1 }, () => ({ action: "key", text: quick[1] })) };
   // Named controls on screen, no model: a slider or stepper to a value, a checkbox on or off, a tab.
   // Only when exactly one control fits; anything risky-sounding goes to the planner.
   if (obs) {
