@@ -128,6 +128,23 @@ export default async ({ a, t, sleep, J, E, acts, prompts, emit }) => {
     globalThis.__obsHook = screen();
   }
 
+  // 4b. The hold lets go after 10 s for good, even while words keep coming (talk in the room while awake):
+  // the steps then go on, not one every 10 s.
+  {
+    await settle(); await wake();
+    globalThis.__sampleDelayMs = MODEL_MS; globalThis.__sampleTexts = [oldPlan("click them all")];
+    const from = log.length;
+    const run = a.run("go through the example tiles");
+    const t0 = Date.now(); while (log.length === from && Date.now() - t0 < 5000) await sleep(2);
+    const h0 = Date.now(); let piece = "";
+    while (Date.now() - h0 < 12500) { await sleep(300); piece = `${piece} example words`.trim(); emit("stt_partial", { text: piece.split(" ").slice(-12).join(" ") }); }
+    await finish(); await run;
+    const mine = log.slice(from).filter((x) => OLD.includes(x.el));
+    const lastAt = mine.length ? mine[mine.length - 1].at - h0 : null;
+    t("words that go on past 10 s: the hold lets go, and the rest of the steps run", mine.length === OLD.length && lastAt != null && lastAt < 16000, `${mine.length} steps, last at ${lastAt} ms`);
+    await sleep(1200);
+  }
+
   // 5. A cough (sound, no words) and "after that, …" change nothing: the steps go on without a pause and
   // without a new plan; "after that" lines the task up behind this one.
   for (const [what, fn] of [["a cough", async () => { emit("stt_speech_start", {}); await sleep(1500); }],
