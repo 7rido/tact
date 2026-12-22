@@ -2426,7 +2426,7 @@ helper.on("mcp_task", async ({ rid, kind, task, client } = {}) => {
   catch (e) { agent.lastSay = `Something went wrong: ${e.message}`; }
   finally { agent.fromAgent = null; }
   agentLast = agent.lastSay || "Done.";
-  reply(!/^(Stopped|Okay, I didn't|Something went wrong|I'm stuck|That's taking too long)/.test(agentLast), agentLast);
+  reply(!/^(Stopped|Okay, I didn't|Something went wrong|I'm stuck|I keep failing|That's taking too long)/.test(agentLast), agentLast);
 });
 let agentAsking = false;
 
@@ -3164,7 +3164,7 @@ const agent = {
     if (STANDALONE && !this.running && !(extChoice() && keyHas[extChoice().provider.id])) { this.lastSay = NEEDS_KEY; tell(NEEDS_KEY); return; }
     // Queue and schedules: "after that …" while something runs, "every weekday at 8:30 …", "what's scheduled".
     if (!this.fromAgent && !demo && await queueCommand(task, this.running)) return;
-    if (!this.fromAgent && !this.running && !/\(You were doing this task when the user took over/.test(task)) resumable = null; // a new task: the paused one is dropped
+    if (!this.fromAgent && !this.running && !task.includes(RESUME_MARK)) resumable = null; // a new task: the paused one is dropped
     // Show me once: while a demonstration is being watched, words go to it ("done", its name).
     if (demo && !this.running && !this.fromAgent) { await demoInput(task); return; }
     if (!this.running && !this.fromAgent) {
@@ -3352,8 +3352,18 @@ const agent = {
       }
 
       let zoomNext = false;
+      // The same step failing the same way, again and again: counted per task (only here, not in
+      // the logged metrics: the keys hold screen words). On the 2nd time the next plan is told to
+      // find another way; on the 3rd the task stops, instead of spending what's left of MAX_PLANS.
+      const sameFails = new Map();
+      let lastThought = "";
       while (!say) {
-        if (m.plans >= MAX_PLANS || m.steps >= MAX_STEPS) { say = "That's taking too long; tell me how to continue."; break; }
+        if (m.plans >= MAX_PLANS || m.steps >= MAX_STEPS) {
+          // Say how far it got; "continue" carries it on with what was done (see resumable).
+          const sofar = maskSecrets(String(lastThought)).trim().replace(/[\s.;:,]+$/, "").slice(0, 140);
+          say = canResume(this, m) ? `That's taking too long.${sofar ? ` So far: ${sofar}.` : ""} Say continue to keep going.` : "That's taking too long; tell me how to continue.";
+          break;
+        }
         if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
         if (this.inbox.length) {
           const extra = this.inbox.splice(0);
@@ -3417,6 +3427,7 @@ const agent = {
         const useSpec = spec && m.plans === 0 && !m.macro && !m.tactic && trace.length === 0 && (!imageBlob || !!spec.image);
         const planObs = useSpec ? spec.obs : obs;
         let header = { risk: "none" }, end = null, failed = null, stepNo = 0;
+        let failSig = null;   // what failed, for sameFails: { a, what, kind } (not set for a look or a zoom)
         let cut = false;      // a file step brought something to read: plan again with it
         let screenSteps = 0;  // steps of this plan that act on the screen (file and size steps don't)
         const lookSaid = [];  // what the size steps of this plan really changed
@@ -3446,6 +3457,7 @@ const agent = {
           if (checkPasses(pc.check, o)) return true;
           checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
           failed = `after step ${pc.n} (${pc.a.action} ${pc.label || pc.a.text || ""}) expected "${pc.check}" but it is not on screen`;
+          failSig = { a: pc.a, what: pc.label || pc.a.text || "", kind: `check ${pc.check}` };
           history.push(`- ${pc.a.action} ${pc.label || pc.a.text || ""}: expected "${pc.check}", not found`);
           return false;
         };
@@ -3504,7 +3516,7 @@ const agent = {
             ui.status(`Step ${m.steps + 1}: files ${a.op ?? ""}`);
             const r = await this.runFiles(a, planByExt && !EXT_TRUST() && (!header.risk || header.risk === "none") ? "shown" : header.risk, m);
             const where = a.path ?? a.to ?? a.to_dir ?? a.in ?? (Array.isArray(a.from) ? `${a.from.length} items` : a.from) ?? "";
-            if (!r.ok) { failed = `step ${n} files ${a.op}: ${r.error}`; history.push(`- files ${a.op} ${where} FAILED: ${r.error}`); return; }
+            if (!r.ok) { failed = `step ${n} files ${a.op}: ${r.error}`; failSig = { a: { action: `files ${a.op}` }, what: where, kind: "files" }; history.push(`- files ${a.op} ${where} FAILED: ${r.error}`); return; }
             prevChanged = false; prevLoad = false; lastCheckOk = false;
             const note = filesNote(String(a.op).toLowerCase(), r.output ?? {});
             history.push(`- files ${a.op} ${where} ok${note.line ? ` (${note.line})` : ""}`);
@@ -3539,7 +3551,7 @@ const agent = {
             const w = await this.waitFor(a);
             m.actMs += now() - t0; m.waits = (m.waits ?? 0) + 1;
             await logAction({ wait_for: a.text ?? a.gone, ok: w.ok, secs: w.secs });
-            if (!w.ok) { failed = `step ${n} wait_for: ${w.error}`; history.push(`- wait_for FAILED: ${w.error}`); checkMiss = { changed: lastObs.elements_hash !== planObs.elements_hash }; return; }
+            if (!w.ok) { failed = `step ${n} wait_for: ${w.error}`; failSig = { a, what: a.text ?? a.gone ?? "", kind: "wait" }; history.push(`- wait_for FAILED: ${w.error}`); checkMiss = { changed: lastObs.elements_hash !== planObs.elements_hash }; return; }
             prevChanged = true; prevLoad = false; lastCheckOk = !!(a.text ?? a.check);
             trace.push({ do: a }); history.push(`- wait_for ${JSON.stringify(a.text ?? a.gone)} ok (${w.secs} s)`);
             return;
@@ -3553,6 +3565,7 @@ const agent = {
             m.actMs += now() - t0;
             if (f.error) {
               failed = `step ${n} ${a.action}: ${f.error}`; history.push(`- ${a.action} find ${JSON.stringify(a.find)} FAILED: ${f.error}`);
+              failSig = { a, what: findSpec(a.find)?.shown ?? "", kind: "find" };
               checkMiss = { changed: f.obs?.elements_hash !== planObs.elements_hash }; return;
             }
             act = f.a; stepObs = f.obs; m.finds = (m.finds ?? 0) + 1;
@@ -3568,6 +3581,7 @@ const agent = {
           if (!r.results?.[0]?.ok) {
             failed = `step ${n} ${a.action} failed: ${r.results?.[0]?.error ?? r.stopped}`;
             history.push(`- ${a.action} ${label || ""} FAILED: ${r.results?.[0]?.error}`);
+            if (!r.stopped) failSig = { a, what: label || (Array.isArray(a.coordinate) ? "" : a.text ?? a.url ?? a.name ?? ""), kind: "act" };
             return;
           }
           prevChanged = changesView(a); prevLoad = isLoad(a, planObs.app?.name);
@@ -3614,6 +3628,7 @@ const agent = {
                 spotMissed(act, stepObs);
                 checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
                 failed = `after step ${n} (${a.action} ${label || a.text || ""}) expected "${line.check}" but it is not on screen`;
+                failSig = { a, what: label || a.text || "", kind: `check ${line.check}` };
                 history.push(`- ${a.action} ${label || a.text || ""}: expected "${line.check}", not found`);
                 return;
               }
@@ -3633,7 +3648,7 @@ const agent = {
         const onLine = (line) => {
           if (line.do) planSteps.total++;
           if (line.do && line.check) planChecks = true;
-          if (line.thought) { header = line; ui.log(`plan ${m.plans}: ${line.thought}`, m.fileRead ? `plan ${m.plans}: (not kept: this task read your files)` : undefined); history.push(`Plan ${m.plans}: ${line.thought}`); }
+          if (line.thought) { header = line; lastThought = line.thought; ui.log(`plan ${m.plans}: ${line.thought}`, m.fileRead ? `plan ${m.plans}: (not kept: this task read your files)` : undefined); history.push(`Plan ${m.plans}: ${line.thought}`); }
           // (the no-op catch only marks a "No" or a stop as seen while the plan is still streaming; `await chain` below still gets it)
           else if (line.do) { chain = chain.then(() => runStep(line)); chain.catch(() => {}); }
           else if (line.end) end = line;
@@ -3693,6 +3708,18 @@ const agent = {
         }
         if (failed) {
           ui.log(`replan: ${failed}`);
+          const spot = failSig && !failSig.what && Array.isArray(failSig.a.coordinate) ? failSig.a.coordinate.map((v) => Math.round(Number(v) / 20) * 20).join(",") : "";
+          // (a step with no name and no spot, such as an unlabeled element, can't be told apart: not counted)
+          if (failSig && (failSig.what || spot)) {
+            // Same action, same target (a name, or a spot to about 20 px), same kind of failure
+            // (for a check that missed, the same words expected).
+            const { a: fa, what, kind } = failSig;
+            const key = `${fa.action}|${String(what).trim().toLowerCase()}|${spot}|${String(kind).trim().toLowerCase()}`;
+            const times = (sameFails.get(key) ?? 0) + 1; sameFails.set(key, times);
+            const shown = what ? JSON.stringify(maskSecrets(String(what)).slice(0, 60)) : spot ? `the spot at ${spot}` : String(fa.action).replace(/_/g, " ");
+            if (times >= 3) throw new StopTask(`I keep failing at ${shown}, so I've stopped rather than try it again. Tell me another way to do it, or do that step yourself.`);
+            if (times === 2) history.push(`- This same step has failed twice (${fa.action} ${shown}): don't try it again; use another way (keyboard, a menu, a different name) or ask the user.`);
+          }
           if (zoomNext) {} // the close-up is the next look
           else if (badLine) {} // the model wrote a line badly; the screen held no surprise, so no screenshot for it
           else if (textLook) await helper.once("screen_settled", FAST() ? 500 : 1500);
@@ -3806,9 +3833,13 @@ const agent = {
       const unheard = this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
       if (unheard) m.unheard = true;
       if (!m.dry && !m.guide) this.prevTurn = { acted: m.steps > 0, woke: this.voiceTurn?.woke !== false, at: Date.now() };
-      // A takeover pauses: "continue" in the next 5 minutes carries the task on (see RESUME_RE).
-      if (/^You took over/.test(say) && !m.dry && !m.guide && !selfTest.running)
-        resumable = { task: task.split("\n(You were doing this task when the user took over")[0], done: history.filter((h) => h.startsWith("- ")).slice(-12), at: Date.now() };
+      // A takeover pauses: "continue" in the next 5 minutes carries the task on (see RESUME_RE). So
+      // does a task that ran out of plans ("That's taking too long. … Say continue") or hit an error.
+      const why = /^You took over/.test(say) ? "takeover" : !canResume(this, m) ? null
+        : /^That's taking too long\. /.test(say) ? "budget" : /^Something went wrong/.test(say) ? "error" : null;
+      if (why && !m.dry && !m.guide && !selfTest.running)
+        resumable = { task: task.split(RESUME_MARK)[0], at: Date.now(), why,
+          done: history.filter((h) => h.startsWith("- ") && !/FAILED|: expected ".*", not found$|^- (This same step|The screen did change|Claimed done)/.test(h)).slice(-12) };
       ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
       if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says
@@ -3817,11 +3848,11 @@ const agent = {
       }
       planSteps = { done: 0, total: 0 };
       if (!m.dry && !m.guide && !selfTest.running) {
-        const failedTask = /^(Something went wrong|I'm stuck|Helper|Stopped|You took over|Okay, I didn't do that|That's taking too long)/.test(say);
+        const failedTask = /^(Something went wrong|I'm stuck|I keep failing|Helper|Stopped|You took over|Okay, I didn't do that|That's taking too long)/.test(say);
         pillFx(failedTask ? "fail" : m.steps > 0 || m.macro ? "done" : "");
         if (m.steps > 0 && !failedTask) lastRunTask = task.split("\n")[0].slice(0, 200);
       }
-      if (/^(Something went wrong|I'm stuck|Helper)/.test(say)) { errorUntil = Date.now() + 4000; errorText = say.startsWith("I'm stuck") ? "Stuck" : "Something went wrong"; }
+      if (/^(Something went wrong|I'm stuck|I keep failing|Helper)/.test(say)) { errorUntil = Date.now() + 4000; errorText = /^I('m stuck| keep failing)/.test(say) ? "Stuck" : "Something went wrong"; }
       if (fabOn) bubble(unheard ? NOT_HEARD : say, Math.min(9000, 2500 + (unheard ? NOT_HEARD : say).length * 50));
       lastDoneAt = Date.now(); if (!unheard) earcon(/^Stopped/.test(say) ? "stop" : "done");
       if (panelWasOpen && !$("confirm").classList.contains("show")) setTimeout(() => { if (!this.running && fabOn) setFab(false); }, 1500);
@@ -3997,7 +4028,15 @@ const QUEUE_CLEAR = /^(?:clear|empty|cancel|drop) (?:the |my )?queue[.!]?$/i;
 // Taking over the mouse pauses a task (idea from Benson, MIT): for 5 minutes "continue" carries it on
 // from the screen as it is, told what was already done.
 const RESUME_RE = /^(?:(?:ok(?:ay)?|alright|now|yes|yeah)[,\s]+)?(?:(?:you can |please )?(?:continue|carry on|keep going|go on|go ahead|resume|go back to it|finish it|finish that)(?: please| now| then)?|(?:you can )?(?:continue|carry on) (?:with )?(?:it|that|what you were doing|the task))[.!]?$/i;
-let resumable = null; // { task, done: ["- step ok" …], at } after a takeover
+let resumable = null; // { task, done: ["- step ok" …], at, why } after a takeover, a task out of plans, or an error
+// The note a resumed task carries (and the old one is cut at, so notes don't pile up).
+const RESUME_MARK = "\n(You were doing this task when ";
+const RESUME_WHY = { takeover: "the user took over the mouse, and you paused",
+  budget: "it took too many plans and you stopped to ask; this is a fresh start, so don't repeat what didn't work",
+  error: "something went wrong and you stopped" };
+// Only a task the user can carry on by saying "continue": not a dry run, a guide, the self-test, an
+// agent's task, or when a queued task is about to start (which would drop it anyway).
+const canResume = (ag, m) => !m.dry && !m.guide && !selfTest.running && !ag.fromAgent && !taskQueue.length;
 const QUEUE_GO = /^(?:go on|carry on|continue|resume)(?: with (?:the )?(?:queue|rest))?[.!]?$/i;
 const SCHED_LIST = /^(?:what(?:'s| is) (?:scheduled|on (?:the|my) schedule)|(?:list|show)(?: me)? (?:my |the )?schedules?)\??$/i;
 const SCHED_CANCEL = /^(?:cancel|delete|remove|stop) (?:the )?(?:schedule(?:d task)? |task )?(?:number |#)?(\d+)[.!]?$/i;
@@ -4144,8 +4183,8 @@ async function queueCommand(task, running) {
   if (QUEUE_GO.test(t) && queuePaused && taskQueue.length) { queuePaused = false; setTimeout(drainQueue, 200); return answer("Going on."); }
   if (RESUME_RE.test(t) && resumable && Date.now() - resumable.at < 300000) {
     const r = resumable; resumable = null;
-    const go = `${r.task}\n(You were doing this task when the user took over the mouse, and you paused. Now they say "${t}": carry on from the screen as it is now.${r.done.length ? ` Already done, don't redo:\n${r.done.join("\n")}` : ""})`;
-    await logAction({ task: t, say: "Going on.", stats: "resume after takeover" });
+    const go = `${r.task}${RESUME_MARK}${RESUME_WHY[r.why] ?? RESUME_WHY.takeover}. Now they say "${t}": carry on from the screen as it is now.${r.done.length ? ` Already done, don't redo:\n${r.done.join("\n")}` : ""})`;
+    await logAction({ task: t, say: "Going on.", stats: r.why === "takeover" ? "resume after takeover" : r.why === "budget" ? "resume after too many plans" : "resume after an error" });
     setTimeout(() => agent.run(go), 50);
     return true;
   }
