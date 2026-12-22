@@ -569,7 +569,8 @@ try { await import(file); clearTimeout(t); console.log("START-UP OK · helper 0.
     const asks = () => prompts.filter((p) => /A Mac agent says it did one step/.test(p)).length;
     const run = async (risk, worked, task) => {
       nActs = 0; acts.length = 0; globalThis.__stepWorked = JSON.stringify({ worked, why: "stand-in" });
-      const plan = J({ thought: "two clicks", risk }, { do: { action: "left_click", element: "e1" }, check: "A made-up heading" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Done." });
+      // (the second click is on a button still there after the first: e1's "Next" is gone by then, and a step on a control that is gone is planned again)
+      const plan = J({ thought: "two clicks", risk }, { do: { action: "left_click", element: "e1" }, check: "A made-up heading" }, { do: { action: "left_click", element: "e3" } }, { end: true, done: true, say: "Done." });
       globalThis.__sampleTexts = [plan, J({ thought: "again", risk }, { end: true, done: true, say: "Done." })];
       const p0 = planCalls(), q0 = asks(), c = setTimeout(() => __emit("pill_click", { button: "no" }), 1500);
       await a.run(task); clearTimeout(c); await sleep2(200);
