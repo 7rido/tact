@@ -1028,6 +1028,17 @@ async function pointerNow() {
   return [Math.round(imgOrigin[0] + o.x * toScreen), Math.round(imgOrigin[1] + o.y * toScreen)];
 }
 // The planner's line: the point, and the smallest listed element (or word read from the pixels) holding it.
+// What is at a screen point in a look: the smallest listed element, or line read from the pixels, whose
+// frame holds it. Window-sized containers don't count. (The click check in stepRisk uses it.)
+const AREA_ROLES = /^(?:AX)?(?:Window|Group|ScrollArea|SplitGroup|WebArea|Application|LayoutArea|TabGroup|Toolbar|Unknown)$/;
+function whatIsAt(obs, x, y) {
+  const inside = (f) => Array.isArray(f) && f[2] > 0 && f[3] > 0 && x >= f[0] && y >= f[1] && x <= f[0] + f[2] && y <= f[1] + f[3];
+  const hits = [
+    ...listedElements(obs).filter((e) => inside(e.frame) && !AREA_ROLES.test(String(e.role ?? ""))).map((e) => ({ area: e.frame[2] * e.frame[3], id: e.id, role: e.role, label: e.label })),
+    ...seenLines(obs).filter((w) => inside(w.frame)).map((w) => ({ area: w.frame[2] * w.frame[3], id: w.id, role: "", label: w.text }))];
+  hits.sort((a, b) => a.area - b.area);
+  return hits[0] ?? null;
+}
 function pointerNote(task, obs, at, withImage = false) {
   if (!Array.isArray(at) || !pointsAt(task)) return "";
   const [x, y] = at;
@@ -1640,6 +1651,13 @@ function stepRisk(a, planObs, planRisk, task = "") {
   const named = (a.element && /^s\d+$/.test(a.element) ? planObs?.seen?.find((w) => w.id === a.element)?.text : null)
     ?? a.target_label ?? a.label ?? (a.find != null ? findSpec(a.find)?.shown : null);
   if (/click$/.test(a.action) && named && riskyClickLabel(named, "", planObs)) return `click "${String(named).slice(0, 60)}"`;
+  // A click at a spot (from a picture, a remembered place or a shown one): what is really there decides,
+  // not the name the plan gave it, so a click on "Send" can't pass as "Open" (idea from open-skydive, MIT).
+  if (/click$/.test(a.action) && !a.element && planObs) {
+    const pt = Array.isArray(a.point) ? a.point : Array.isArray(a.coordinate) ? [imgOrigin[0] + a.coordinate[0] * toScreen, imgOrigin[1] + a.coordinate[1] * toScreen] : null;
+    const hit = pt ? whatIsAt(planObs, pt[0], pt[1]) : null;
+    if (hit?.label && riskyClickLabel(hit.label, hit.role ?? "", planObs)) return `click "${String(hit.label).slice(0, 60)}"`;
+  }
   // Drags that move, delete or send things: name what moves and where.
   if (a.action === "left_click_drag" || (a.action === "stroke" && /finder/i.test(planObs?.app?.name ?? ""))) {
     const from = a.start_element && planObs?.elements.find((e) => e.id === a.start_element);
