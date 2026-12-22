@@ -124,15 +124,17 @@ func handle(_ line: String) {
         Pill.shared.setLevel((args["level"] as? NSNumber)?.doubleValue ?? 0)
         Out.ok(id: id, [:])
     case "highlight":
-        // {frame:[x,y,w,h] global points (top-left origin), ms?, style?: "ring"|"dot"} -> ok at once.
+        // {frame:[x,y,w,h] global points (top-left origin), ms?, style?: "ring"|"dot", label?} -> ok at once.
+        // label: a few words on what is being done there ("Clicking Save"), shown beside the ring.
         guard let f = args["frame"] as? [NSNumber], f.count == 4 else {
             Out.error(id: id, code: "bad_request", message: "highlight needs frame [x,y,w,h]")
             return
         }
         let rect = CGRect(x: f[0].doubleValue, y: f[1].doubleValue, width: f[2].doubleValue, height: f[3].doubleValue)
         let ms = min(max((args["ms"] as? NSNumber)?.intValue ?? 700, 100), 10_000)
-        Highlight.show(rect, ms: ms, style: args["style"] as? String ?? "ring")
-        Out.ok(id: id, ["shown": true, "ms": ms])
+        let label = (args["label"] as? String).map { String($0.prefix(48)) }.flatMap { $0.isEmpty ? nil : $0 }
+        Highlight.show(rect, ms: ms, style: args["style"] as? String ?? "ring", label: label)
+        Out.ok(id: id, ["shown": true, "ms": ms, "label": label as Any? ?? NSNull()])
     case "draw":
         // Guide mode's marks: {items:[{shape, frame|at|to, from?, text?, step?}], ms? (0 = until cleared), clear?}.
         let items = args["items"] as? [[String: Any]] ?? []
@@ -317,6 +319,7 @@ func handle(_ line: String) {
                                   "reduce_motion": DrawStyle.reduceMotion, "high_contrast": DrawStyle.highContrast, "pill": Pill.metrics]
         if (args["frames"] as? Bool) == true { out["frames"] = Pill.shared.frames() }
         if let p = args["pill_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["pill_snapshot"] = Pill.shared.snapshot(to: p) }
+        if (args["pill_motion"] as? Bool) == true { out["pill_motion"] = Pill.shared.motion() }
         Out.ok(id: id, out)
     case "record":
         // Show me once (Recorder.swift): {on}. Steps arrive as "demo_step" events.

@@ -4,8 +4,10 @@
 //   pill_level {level}                                         -> ok (cheap, ~10/s)
 //   events: pill_click {button}, pill_menu {item}, pill_moved {right, bottom}
 //
-// States: idle (a 36 pt glowing orb), listening (green orb + waveform), heard, working (shimmering
-// orb + step text), confirm (orange hairline), done (green, then back to idle after 2 s), error,
+// States: idle (a 36 pt glowing orb), listening (green orb + waveform), heard, planning (a light
+// amber orb, its shimmer turning slowly: "Planning…"), working (shimmering orb + what it is doing,
+// "Clicking Save"; the words fade from one step to the next), confirm (orange hairline that breathes
+// while it waits for you), done (green, then back to idle after 2 s), error,
 // paused (blue: waiting for the user, e.g. Guide mode's "your turn"), guide (violet), countdown.
 // The pill is one non-activating panel, the reply bubble another, both click-through outside their
 // shapes. Our own screen capture excludes the helper's windows, so the model never sees them.
@@ -205,9 +207,15 @@ final class OrbView: NSView {
         glow.shadowOffset = .zero
     }
 
+    /// What is moving now (settings {pill_motion: true}, for tests).
+    var motion: [String: Any] {
+        ["breathe": glow.animation(forKey: "breathe") != nil, "shimmer": !shimmer.isHidden,
+         "spin_s": (shimmer.animation(forKey: "spin") as? CABasicAnimation)?.duration ?? 0]
+    }
+
     func breathe(_ on: Bool, fast: Bool = false) {
         glow.removeAnimation(forKey: "breathe")
-        guard on else { return }
+        guard on, !calm else { return }
         let a = CABasicAnimation(keyPath: "transform.scale")
         a.fromValue = 0.9; a.toValue = 1.07
         a.duration = fast ? 0.55 : 1.6
@@ -216,13 +224,14 @@ final class OrbView: NSView {
         glow.add(a, forKey: "breathe")
     }
 
-    func spin(_ on: Bool) {
+    /// The shimmer: turning fast while working, slowly while planning; held still with Reduce Motion.
+    func spin(_ on: Bool, slow: Bool = false) {
         shimmer.isHidden = !on
         shimmer.removeAnimation(forKey: "spin")
-        guard on else { return }
+        guard on, !calm else { return }
         let a = CABasicAnimation(keyPath: "transform.rotation.z")
         a.fromValue = 0; a.toValue = -2 * Double.pi
-        a.duration = 1.1; a.repeatCount = .infinity
+        a.duration = slow ? 2.4 : 1.1; a.repeatCount = .infinity
         shimmer.add(a, forKey: "spin")
     }
 }
@@ -737,7 +746,14 @@ final class Pill {
             if let f = a["fast"] as? Bool { fastMode = f }
             if let t = a["text"] as? String { rawText = t }
             if a["text"] != nil || a["fast"] != nil {
-                view.label.stringValue = fastMode && !rawText.isEmpty && !rawText.hasPrefix("⚡") ? "⚡ " + rawText : rawText
+                let words = fastMode && !rawText.isEmpty && !rawText.hasPrefix("⚡") ? "⚡ " + rawText : rawText
+                // From one step to the next ("Planning…", "Clicking Save", "Typing in Search") the words cross-fade.
+                if words != view.label.stringValue, !view.label.stringValue.isEmpty, !words.isEmpty, ["planning", "working", "guide"].contains(state), !DrawStyle.reduceMotion {
+                    view.label.wantsLayer = true
+                    let fade = CATransition(); fade.type = .fade; fade.duration = 0.2
+                    view.label.layer?.add(fade, forKey: "words")
+                }
+                view.label.stringValue = words
             }
             if let l = (a["level"] as? NSNumber)?.doubleValue { view.wave.setLevel(l) }
             if let m = a["menu"] as? [String: Any] {
@@ -763,6 +779,18 @@ final class Pill {
         DispatchQueue.main.async { [self] in if built { view.wave.setLevel(l); if listening { view.orb.voice(l) } } }
     }
 
+    /// The state and what moves on the button now (settings {pill_motion: true}; for tests).
+    func motion() -> [String: Any] {
+        var out: [String: Any] = [:]
+        DispatchQueue.main.sync { [self] in
+            guard built else { return }
+            out = view.orb.motion
+            out["state"] = state; out["text"] = view.label.stringValue
+            out["ask_pulse"] = view.effect.layer?.animation(forKey: "ask") != nil
+        }
+        return out
+    }
+
     /// Microphone level from the helper's own listener (drives the waveform while listening).
     func micLevel(_ l: Double) { DispatchQueue.main.async { [self] in if built && listening { view.wave.setLevel(l); view.orb.voice(l) } } }
 
@@ -773,13 +801,22 @@ final class Pill {
         doneTimer?.cancel(); doneTimer = nil
         listening = s == "listening"
         if !listening { view.orb.voiceOff() }
-        if s != "working" { view.orb.progress(nil) }
+        if s != "working" && s != "planning" { view.orb.progress(nil) } // (planning the next steps keeps the arc)
         // Live speech keeps its latest words in view (the start is cut when it runs long); everything else keeps its start.
         view.label.lineBreakMode = (s == "listening" || s == "heard") ? .byTruncatingHead : .byTruncatingTail
         view.showWave = listening
         view.wave.run(listening)
-        view.orb.spin(s == "working")
+        view.orb.spin(s == "working" || s == "planning", slow: s == "planning")
         view.border = (s == "confirm" || s == "sending" || s == "countdown") ? NSColor(hex: 0xf2a33a) : nil
+        // Asking (or about to do something you can still stop): the orange hairline breathes, so a
+        // question waiting for you catches the eye. Still with Reduce Motion.
+        view.effect.layer?.removeAnimation(forKey: "ask")
+        if view.border != nil, !DrawStyle.reduceMotion {
+            let a = CABasicAnimation(keyPath: "borderWidth")
+            a.fromValue = 1.2; a.toValue = 2.6; a.duration = 0.9; a.autoreverses = true; a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            view.effect.layer?.add(a, forKey: "ask")
+        }
         switch s {
         case "listening": view.orb.setColors(0x7cf0a4, 0x1f9d55); view.orb.breathe(true, fast: true)
         case "done": view.orb.setColors(0x7cf0a4, 0x1f9d55); view.orb.breathe(false)
@@ -787,6 +824,7 @@ final class Pill {
         case "paused": view.orb.setColors(0x9db4ff, 0x4a63c8); view.orb.breathe(true)
         case "guide": view.orb.setColors(0xc9a2ff, 0x7b4fd6); view.orb.breathe(true, fast: true)
         case "working": view.orb.setColors(0xf6a840, 0xd8612e); view.orb.breathe(true, fast: true)
+        case "planning": view.orb.setColors(0xffd68a, 0xe58e3c); view.orb.breathe(true)
         default: view.orb.setColors(0xf6a840, 0xd8612e); view.orb.breathe(true)
         }
         if s == "idle" { view.label.stringValue = "" }

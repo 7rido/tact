@@ -114,6 +114,7 @@ function stPlan(prompt) {
 const proc = (path) => { const cbs = {}; if (/antdrive-helper/.test(String(path))) globalThis.__emit = (event, data) => cbs.out?.(JSON.stringify({ event, data }) + "\n"); const p = { stdout: { on: (e, f) => (cbs.out = f) }, stderr: { on() {} }, on(e, f) { if (e === "exit" && !/antdrive-helper/.test(String(path))) setTimeout(() => f(0), 5); }, stdin: { write(line) { const m = JSON.parse(line); sent.push(m.cmd); if (m.cmd === "guard") globalThis.__armed = !!m.args?.armed;
   const result = m.cmd === "hello" ? { protocol: 1, version: process.env.HELPER_VERSION || "0.14.0-swift", impl: "swift", permissions: process.env.PERMS === "none" ? { accessibility: false, screen_recording: false, input_monitoring: false, microphone: false, disclaimed: true } : { accessibility: true, screen_recording: true, input_monitoring: true, microphone: true, disclaimed: true }, screen: obs.screen }
     : m.cmd === "session_state" ? (globalThis.__session ?? { locked: false, on_console: true, display_asleep: false })
+    : m.cmd === "highlight" ? ((globalThis.__highlights ??= []).push(m.args), { shown: true })
     : m.cmd === "observe" ? (observes.push(m.args), process.env.SCENARIO ? scriptedObs(m.args ?? {}) : obs)
     : m.cmd === "key_status" ? { has: { deepseek: globalThis.__key === true, minimax: globalThis.__key === true, anthropic: globalThis.__key === true } }
     : m.cmd === "key_prompt" ? (globalThis.__key = true, (globalThis.__keyPrompts ??= []).push(m.args), { result: "saved", saved: true, host: "api.deepseek.com" })
