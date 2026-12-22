@@ -2992,11 +2992,13 @@ const overlay = {
     document.body.classList.toggle("task", on);
   },
   caption(text) { $("ovcaption").textContent = text; },
-  // A ring on what is about to be clicked or typed into (screen points).
+  // A ring on what is about to be clicked or typed into (screen points), with what is done there
+  // beside it ("Clicking Save"). Drawn by the helper, so it shows whether or not this window is an
+  // overlay (Tact.app's never is), and it is never in Tact's own screenshots.
   async ring(frame) {
-    if (!inTask || !frame) return;
+    if (!frame || !(inTask || NATIVE_PILL)) return;
     // Helper 0.6+: a native, click-through highlight window. Older helpers: no ring.
-    helper.call("highlight", { frame: frame.length === 4 ? frame : [frame[0] - 14, frame[1] - 14, 28, 28], ms: 700 }).catch(() => {});
+    helper.call("highlight", { frame: frame.length === 4 ? frame : [frame[0] - 14, frame[1] - 14, 28, 28], ms: stepNow ? 1100 : 700, ...(stepNow ? { label: stepNow } : {}) }).catch(() => {});
     return;
     const b = await desktop.window.getBounds().catch(() => ({ x: 0, y: 0 }));
     const r = document.createElement("div");
@@ -3069,6 +3071,7 @@ function bubble(text, ms = 0, live = false) {
 }
 // The pill's words: what Tact is doing right now, at a glance.
 let fabDetail = "", lastDoneAt = 0;
+let stepNow = null; // the current step in words (stepWords), for the ring's label
 function orbState() {
   try { // runs from load on; listening/agent exist only once the script has got that far
     const confirming = $("confirm").classList.contains("show");
@@ -3105,7 +3108,7 @@ function pushPill() {
     else if (agent.running && agent.guiding) { msg.state = "guide"; msg.text = agent.dryRunning ? "Dry run: planning, doing nothing" : fabDetail || "Looking…"; }
     else if (confirming) { msg.state = "confirm"; msg.text = "Needs your OK"; msg.actions = [{ id: "no", title: "Cancel" }, { id: "yes", title: "Do it" }]; }
     else if (agent.running) {
-      msg.state = "working"; msg.text = (fabDetail || "Working…") + (taskQueue.length ? ` · ${taskQueue.length} waiting` : "");
+      msg.state = agent.phase === "planning" ? "planning" : "working"; msg.text = (fabDetail || "Working…") + (taskQueue.length ? ` · ${taskQueue.length} waiting` : "");
       if (HELPER_16) msg.progress = planSteps.total ? Math.round(planSteps.done / planSteps.total * 100) / 100 : null;
       if (pillHover) msg.actions = [{ id: "stop", title: "Stop" }];
     }
@@ -3207,6 +3210,32 @@ const DRY_ASK = /^(please\s+)?(dry run|what would you do|show me what you(?:'d| 
 const dryFor = (task) => !guideFor(task) && (prefs.mode === "dry" || DRY_ASK.test(String(task).trim()));
 let lastDry = null; // { task, at }: "do it" within 2 minutes runs it for real
 const DO_IT = /^(ok(ay)?[, ]+)?(do it|go ahead|run it|yes do it|now do it)[.!]?$/i;
+// What Tact is doing right now, in a few words, for the button and beside the ring on screen:
+// "Clicking Save", "Typing in Search", "Pressing Return". Only a control's own name (its label, or
+// the words the plan looked for), never what is typed nor a field's value, and masked.
+function stepWords(a, obs) {
+  const el = a.element ? obs?.elements?.find((e) => e.id === a.element) : null;
+  const seen = /^s\d+$/.test(a.element ?? "") ? obs?.seen?.find((w) => w.id === a.element)?.text : null;
+  const clean = (x, n = 32) => { const t = maskSecrets(String(x ?? "")).replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+  const name = clean(el?.label || seen || (a.find != null ? findSpec(a.find)?.shown : "") || a.target_label || a.label || "");
+  const on = name ? ` ${name}` : "";
+  switch (a.action) {
+    case "left_click": case "click": return `Clicking${on}`;
+    case "double_click": return `Double-clicking${on}`;
+    case "right_click": return `Right-clicking${on}`;
+    case "triple_click": return `Selecting${on}`;
+    case "type": return name ? `Typing in ${name}` : "Typing";
+    case "key": return `Pressing ${clean(String(a.text ?? "a key").replace(/\b(cmd|super)\+/gi, "⌘").replace(/\bctrl\+/gi, "⌃").replace(/\b(alt|option)\+/gi, "⌥").replace(/\bshift\+/gi, "⇧"), 20)}`;
+    case "scroll": return `Scrolling${a.scroll_direction ? ` ${clean(a.scroll_direction, 8)}` : ""}${on ? " in" + on : ""}`;
+    case "open_app": return `Opening ${clean(a.name || "the app")}`;
+    case "open_url": { let h = ""; try { h = new URL(String(a.url)).hostname.replace(/^www\./, ""); } catch {} return h ? `Opening ${clean(h)}` : "Opening the page"; }
+    case "left_click_drag": case "stroke": return `Dragging${on}`;
+    case "mouse_move": return `Pointing at${on || " the spot"}`;
+    case "wait": return "Waiting a moment";
+    default: return "Working…";
+  }
+}
+
 function describeStep(a, obs) {
   const el = a.element ? obs?.elements.find((e) => e.id === a.element) : null;
   const what = el ? `"${el.label || el.value || el.role}"` : a.find != null ? `"${findSpec(a.find)?.shown ?? ""}" (when it appears)`
@@ -3487,6 +3516,8 @@ const agent = {
       if (sendKey || /\bsend\b|\bpost\b|reply|tweet|publish|message field/i.test(risk) || planRisk === "send") { await sendCountdown(10); m.sent = true; }
       await helper.call("guard", { armed: true });
     }
+    // The button and the ring say what this step does ("Clicking Save"), from here until the next.
+    this.phase = null; stepNow = fabDetail = stepWords(a, planObs); pushPill();
     // Already done while the user was still talking (same app or site): don't do it twice.
     if (early?.ok && now() - early.at < 20000 && JSON.stringify(early.action) === JSON.stringify(a)) {
       m.earlyMs = Math.round(m.start - early.at); early = null; m.steps++;
@@ -3671,7 +3702,7 @@ const agent = {
     }
     if (this.running) return;
     const forceAct = !!this.forceAct; this.forceAct = false;
-    this.running = true; this.ctrl = new AbortController(); this.task = task; this.inbox = []; this.stopReason = null;
+    this.running = true; this.ctrl = new AbortController(); this.task = task; this.inbox = []; this.stopReason = null; this.phase = null; stepNow = null;
     pixelsMatter = false; readStats.ms = 0; readStats.n = 0; claudeLooks = 0;
     this.spec = spec;
     const m = { speculative: false, start: now(), plans: 0, modelMs: 0, actMs: 0, steps: 0, images: 0, firstActionAt: null, tactic: false };
@@ -3911,6 +3942,7 @@ const agent = {
         const tPlan = now(); m.plans++;
         const planByExt = extWouldPlan(!!imageBlob);
         ui.status(`Planning (${m.plans})…`);
+        this.phase = "planning"; fabDetail = "Planning…"; pushPill();
 
         let pendingCheck = null;
         const settleCheck = async () => {
@@ -3936,6 +3968,7 @@ const agent = {
         const runStepInner = async (line) => {
           const n = ++stepNo;
           const a = line.do;
+          this.phase = null; // a step (a wait, a look, an action) is no longer planning
           if (a.action === "zoom") {
             const reg = (a.region ?? []).map(Number);
             if (reg.length !== 4 || reg.some((v) => !Number.isFinite(v))) { failed = "zoom needs region [x, y, w, h]"; history.push("- zoom FAILED: needs region [x,y,w,h] in screenshot pixels"); return; }
@@ -4044,7 +4077,7 @@ const agent = {
             }
             act = f.a; stepObs = f.obs; m.finds = (m.finds ?? 0) + 1;
           }
-          ui.status(`Step ${m.steps + 1}: ${a.action}${act.element ? " " + act.element : ""}`);
+          ui.status(`Step ${m.steps + 1}: ${stepWords(act, stepObs)}`);
           // Another provider's model planned this: its "risk none" is not taken on trust (see stepRisk).
           // Once this task has read a file, its text could ride out in what comes next (a typed line and
           // Return, an address): from then on steps run the careful way too, and every address asks.
@@ -4249,7 +4282,7 @@ const agent = {
               v = { complete: true, say: end.say, background: true }; m.verifies = (m.verifies ?? 0);
             }
             if (!v) {
-              ui.status("Checking the result…");
+              ui.status("Checking the result…"); this.phase = null;
               const tv = now();
               v = proven(await verifyDone(vTask, await observe({ image: false, ocr: ocrFor(lastObs) }), this.ctrl.signal, doneSteps(history)).catch(() => null));
               m.modelMs += now() - tv; m.verifies = (m.verifies ?? 0) + 1;

@@ -14,9 +14,10 @@ final class RingWindow: NSWindow {
 }
 
 /// Draws everything on one display, animated by time: rings grow in (180 ms), hold and fade
-/// out (last 300 ms); click ripples expand and fade (400 ms).
+/// out (last 300 ms), with a soft fill and, when given, a label chip saying what is done there;
+/// click ripples expand and fade (400 ms). With Reduce Motion rings appear in place (no growing in).
 final class RingView: NSView {
-    struct Ring { var rect: NSRect; var dot: Bool; var start: Date; var ms: Double }
+    struct Ring { var rect: NSRect; var dot: Bool; var start: Date; var ms: Double; var label: String? = nil }
     struct Ripple { var center: NSPoint; var start: Date }
     var ring: Ring?
     var ripples: [Ripple] = []
@@ -44,11 +45,15 @@ final class RingView: NSView {
             let appear = min(1, t / 180)
             let ease = 1 - pow(1 - appear, 3)
             let fade = min(1, max(0, (r.ms - t) / min(300, r.ms)))
-            let grow = 10 * (1 - ease) // starts 10 pt larger, settles on the target
+            let calm = DrawStyle.reduceMotion
+            let grow = calm ? 0 : 10 * (1 - ease) // starts 10 pt larger, settles on the target
             let rect = r.rect.insetBy(dx: -grow, dy: -grow)
             let radius = r.dot ? min(rect.width, rect.height) / 2 : min(10, min(rect.width, rect.height) / 2)
-            stroke(NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius),
-                   alpha: min(ease, fade), fill: r.dot)
+            let a = calm ? min(1, t / 120) * fade : min(ease, fade)
+            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            if !r.dot { Highlight.color.withAlphaComponent(0.10 * a).setFill(); path.fill() } // a soft wash over the target
+            stroke(path, alpha: a, fill: r.dot)
+            if let label = r.label { chip(label, near: r.rect, alpha: a) }
         }
         drawMarks(now)
         for (i, d) in trail.enumerated() {
@@ -64,6 +69,27 @@ final class RingView: NSView {
             let path = NSBezierPath(ovalIn: NSRect(x: rp.center.x - rad, y: rp.center.y - rad, width: rad * 2, height: rad * 2))
             stroke(path, alpha: 1 - p, fill: p < 0.35)
         }
+    }
+
+    /// The words for a ring, in a small capsule just below it (above it near a display's bottom),
+    /// kept on the display.
+    private func chip(_ text: String, near r: NSRect, alpha: Double) {
+        guard alpha > 0.01 else { return }
+        let size = max(12, min(DrawStyle.textSize - 2, 24))
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: .semibold),
+                                                    .foregroundColor: NSColor(white: 0.08, alpha: alpha)]
+        let s = (text as NSString).size(withAttributes: attrs)
+        let w = ceil(s.width) + 20, h = ceil(s.height) + 8
+        var x = r.midX - w / 2, y = r.minY - 10 - h
+        if y < bounds.minY + 4 { y = r.maxY + 10 }
+        x = min(max(x, bounds.minX + 6), bounds.maxX - w - 6)
+        let box = NSRect(x: x, y: y, width: w, height: h)
+        NSGraphicsContext.saveGraphicsState()
+        let sh = NSShadow(); sh.shadowColor = NSColor(white: 0, alpha: 0.35 * alpha); sh.shadowBlurRadius = 6; sh.shadowOffset = NSSize(width: 0, height: -1); sh.set()
+        (DrawStyle.highContrast ? NSColor.white : Highlight.color).withAlphaComponent(0.96 * alpha).setFill()
+        NSBezierPath(roundedRect: box, xRadius: h / 2, yRadius: h / 2).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        (text as NSString).draw(at: NSPoint(x: box.minX + 10, y: box.minY + (h - s.height) / 2), withAttributes: attrs)
     }
 
     private func stroke(_ path: NSBezierPath, alpha: Double, fill: Bool) {
@@ -164,10 +190,10 @@ enum Highlight {
     }
 
     /// frame: global screen points, top-left origin (AX / CG). Non-blocking.
-    static func show(_ frame: CGRect, ms: Int, style: String) {
+    static func show(_ frame: CGRect, ms: Int, style: String, label: String? = nil) {
         DispatchQueue.main.async {
             guard let (screen, local) = locate(frame.origin, size: frame.size) else { return }
-            present(screen) { $0.ring = .init(rect: local.insetBy(dx: -4, dy: -4), dot: style == "dot", start: Date(), ms: Double(ms)) }
+            present(screen) { $0.ring = .init(rect: local.insetBy(dx: -4, dy: -4), dot: style == "dot", start: Date(), ms: Double(ms), label: label) }
             if ProcessInfo.processInfo.environment["ANTDRIVE_HL_DEBUG"] == "1" {
                 log("highlight display \(displayID(screen)) screen \(screen.frame) ring \(local)")
             }
