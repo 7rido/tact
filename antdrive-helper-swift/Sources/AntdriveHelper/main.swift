@@ -23,6 +23,7 @@ Instance.claim() // one Tact at a time (Setup.swift)
 let state = HelperState()
 let cmdQueue = DispatchQueue(label: "antdrive.cmd")
 let actQueue = DispatchQueue(label: "antdrive.act")
+let chromeQueue = DispatchQueue(label: "antdrive.chrome")
 
 TakeoverGuard.start(state)
 Hands.watchRealActivation()
@@ -175,6 +176,17 @@ func handle(_ line: String) {
         if (args["on"] as? Bool) == true {
             do { Out.ok(id: id, try McpServer.shared.start()) } catch { Out.error(id: id, code: "mcp_failed", message: "\(error)") }
         } else { McpServer.shared.stop(); Out.ok(id: id, ["on": false]) }
+    case "chrome":
+        // The Chrome connection (Chrome.swift). Its ops can wait on Chrome (its Allow question), so they
+        // run off the command queue; switching off and disconnecting take effect at once.
+        let op = args["op"] as? String ?? ""
+        if op == "disconnect" || (op == "switch" && args["on"] as? Bool != true) || op == "status" {
+            do { Out.ok(id: id, try ChromeLink.shared.handle(args)) } catch { Out.error(id: id, code: "chrome", message: "\(error)") }
+        } else {
+            chromeQueue.async {
+                do { Out.ok(id: id, try ChromeLink.shared.handle(args)) } catch { Out.error(id: id, code: "chrome", message: "\(error)") }
+            }
+        }
     case "mcp_result":
         McpServer.shared.resolve(args["rid"] as? String ?? "", args)
         Out.ok(id: id, [:])
@@ -378,6 +390,7 @@ func handle(_ line: String) {
         for _ in 0..<50 where state.actRunning { usleep(10_000) }
         Hands.releaseBelief()
         Capture.shared.stop()
+        ChromeLink.shared.disconnect()
         Out.ok(id: id, [:])
         state.shuttingDown = true
         exit(0)
