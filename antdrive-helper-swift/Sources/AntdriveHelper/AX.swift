@@ -110,7 +110,7 @@ enum AX {
             // A dialog in front, or a sheet over the window (Save, Replace, an alert): "modal" says
             // which, so a wait can tell a question that came up from a page that only changed.
             if ["AXDialog", "AXSystemDialog"].contains(attr(win, "AXSubrole").flatMap(asString) ?? "") { window?["modal"] = "dialog" }
-            else if children(win).contains(where: { role($0) == "AXSheet" }) { window?["modal"] = "sheet" }
+            else if role(win) == "AXSheet" || children(win).contains(where: { role($0) == "AXSheet" }) { window?["modal"] = "sheet" }
             walk(win, clip: winFrame, into: &found, texts: &texts)
         }
         // Menu bar, one level: lets the model use menus by name.

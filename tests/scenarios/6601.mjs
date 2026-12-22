@@ -2,7 +2,7 @@
 // role and label. When it is gone, or its label now shows more than once and none is where it was,
 // the step is refused and planned again, instead of clicking where the control used to be (or the
 // nearest one of several). A repeated or empty label still counts for the one at the same place,
-// and a new window title alone changes nothing.
+// and a new window title alone changes nothing. An unlabeled row is named by its value.
 export default async ({ a, t, sleep, J, E, acts, prompts }) => {
   await sleep(200);
   const B = (id, label, frame, extra = {}) => E(id, "Button", label, { frame, ...extra });
@@ -60,5 +60,14 @@ export default async ({ a, t, sleep, J, E, acts, prompts }) => {
     [B("e1", "Example go", [100, 100, 80, 20]), B("e2", "Example next", [100, 200, 80, 20])],
     [B("e1", "Example go", [100, 100, 80, 20]), B("e2", "Example next", [100, 200, 80, 20])], "e2", { title: "Example window, step two" });
   t("a new window title alone doesn't stop a click", r.clicks === 2 && r.second === "e2" && r.say !== "Planned again.", JSON.stringify(r));
+
+  // 6. Unlabeled rows named by their value (as Finder's are): after the check the list is sorted the
+  // other way, so the planned row is now where the other one was. The planned row is clicked, not
+  // whichever row sits at its old place.
+  const R = (id, value, y) => E(id, "Row", "", { frame: [100, y, 300, 20], value });
+  r = await run("select the example report a row",
+    [B("e1", "Example go", [100, 100, 80, 20]), R("e2", "Example report A", 300), R("e3", "Example report B", 320)],
+    [B("e1", "Example go", [100, 100, 80, 20]), R("e4", "Example report B", 300), R("e5", "Example report A", 320)], "e2");
+  t("an unlabeled row is found again by its value, not by its old place", r.clicks === 2 && r.second === "e5", JSON.stringify(r));
   globalThis.__obsHook = null;
 };

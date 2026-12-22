@@ -607,7 +607,7 @@ function seenLines(obs) {
 }
 
 // A step planned on an older look, run after a newer one (a check looked again in between): its
-// control is found again by role and label. A label shown more than once, or no label at all, counts
+// control is found again by role and name. A name shown more than once, or no name at all, counts
 // only for the one control at the same place, and only if no other is there too. Gone or ambiguous:
 // { stale } (why, for "So far"): the step is refused and planned again from the new screen, never
 // clicked where the control used to be.
@@ -615,8 +615,10 @@ function remapElement(id, planObs) {
   if (!id || !planObs || !lastObs || lastObs.frame_id === planObs.frame_id) return { element: id };
   const old = planObs.elements.find((e) => e.id === id);
   if (!old) return { element: id };
-  const cands = (lastObs.elements ?? []).filter((e) => e.role === old.role && (e.label ?? "") === (old.label ?? ""));
-  if (old.label && cands.length === 1) return { element: cands[0].id };
+  // Its name: the label, or for an unlabeled row or cell its value (Finder keeps a file's name there).
+  const nameOf = (e) => e.label ? `l\0${e.label}` : /^(Row|Cell)$/.test(e.role) && e.value != null && e.value !== "" ? `v\0${e.value}` : "";
+  const cands = (lastObs.elements ?? []).filter((e) => e.role === old.role && nameOf(e) === nameOf(old));
+  if (nameOf(old) && cands.length === 1) return { element: cands[0].id };
   // At the same place: each one's middle inside the other's frame (give or take 4 pt).
   const mid = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];
   const same = (e) => Array.isArray(e.frame) && Array.isArray(old.frame) && [0, 1].every((i) =>
