@@ -394,7 +394,13 @@ final class PillView: GlassView {
         guard grip.alphaValue != a else { return }
         if DrawStyle.reduceMotion { grip.alphaValue = a } else { NSAnimationContext.runAnimationGroup { $0.duration = 0.15; grip.animator().alphaValue = a } }
     }
-    private func onGrip(_ local: NSPoint) -> Bool { grip.alphaValue > 0.01 && grip.frame.insetBy(dx: -4, dy: -4).contains(local) }
+    /// On the knob: the knob itself, or just around it outside the glass (a press on the glass stays a click).
+    private func onGrip(_ local: NSPoint) -> Bool {
+        guard grip.alphaValue > 0.01 else { return false }
+        if grip.frame.contains(local) { return true }
+        let rr = glassRect.height / 2
+        return grip.frame.insetBy(dx: -4, dy: -4).contains(local) && !NSBezierPath(roundedRect: glassRect, xRadius: rr, yRadius: rr).contains(local)
+    }
     /// The pill shakes (a task failed or was cancelled); without motion it doesn't.
     func shake() {
         guard !DrawStyle.reduceMotion else { return }
@@ -483,13 +489,12 @@ final class PillView: GlassView {
     // Clicks only count on the glass; the transparent margin passes them through.
     override func hitTest(_ p: NSPoint) -> NSView? {
         let local = convert(p, from: superview)
-        if onGrip(local) { return self }
         let rr = glassRect.height / 2
-        guard NSBezierPath(roundedRect: glassRect, xRadius: rr, yRadius: rr).contains(local) else { return nil }
-        for b in buttons where !b.isHidden {
-            if b.frame.contains(effect.convert(local, from: self)) { return b }
-        }
-        return self
+        let inGlass = NSBezierPath(roundedRect: glassRect, xRadius: rr, yRadius: rr).contains(local)
+        // Buttons first: the knob never takes a press meant for "Do it" or "Cancel".
+        if inGlass { for b in buttons where !b.isHidden { if b.frame.contains(effect.convert(local, from: self)) { return b } } }
+        if onGrip(local) { return self }
+        return inGlass ? self : nil
     }
 
     // A press held for half a second is "long" (talk); two clicks are "double" (repeat the last task);
@@ -771,6 +776,7 @@ final class Pill {
     private var dodge: (anchor: NSPoint, left: Bool)?
     /// The frame it was last given (an animation may still be on its way there).
     private var shownFrame = NSRect.zero
+    private var shownAnchor = NSPoint.zero
     /// When the last move's animation ends.
     private var settledAt = Date.distantPast
     /// The glass grows to the right (pinned at its left end), wherever it stands now.
@@ -1058,8 +1064,9 @@ final class Pill {
                 dodge = d; frame = frameFor(d.anchor, left: d.left, collapsed: collapsed)
             }
         }
-        let moved = frame.origin != shownFrame.origin
-        shownFrame = frame
+        // Moved (aside, back home, or put somewhere new), as against only growing or shrinking in place.
+        let pinned = dodge?.anchor ?? anchor, moved = pinned != shownAnchor
+        shownFrame = frame; shownAnchor = pinned
         view.needsLayout = true // (the knob changes corners with the side it is pinned to)
         if !panel.isVisible { panel.setFrame(frame, display: true); panel.orderFrontRegardless() }
         if animated && panel.frame != frame {
