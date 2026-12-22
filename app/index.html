@@ -1603,13 +1603,58 @@ function mailContext(obs) {
     // "10 Gmail tricks - YouTube" is YouTube, where Reply posts.
     || (/safari|chrome|firefox|arc|edge|brave|opera|orion/i.test(app) && /^(outlook|gmail|proton ?mail|yahoo mail|icloud mail|fastmail)$/i.test(siteName(title)));
 }
+// Buttons that change who may do what, or the Mac itself: "Always Allow" on a keychain or
+// permission prompt, Uninstall, Log Out, Restart, Erase ... Only short names (a long row title that
+// mentions "reset" is not such a button) and whole words ("Allowance" is not "Allow"). The everyday
+// words (Allow, Approve, Reset, Restart, Format, Turn Off ...) count only on a Button: a "Reset" read
+// off the pixels of a page, or a menu named "Format", is not asked about. The page can't tell a dialog
+// or sheet from its window (the helper doesn't say), so the button's role is the test.
+const SECURITY_LABEL = /\b(always allow|remove from login items|delete account|uninstall|log ?out|sign ?out|shut ?down|erase)\b/i;
+const SECURITY_BUTTON = /\b(allow|grant|authori[sz]e|approve|restart|turn off|reset|format)\b/i;
+function securityClickLabel(t, role) {
+  const r = String(role ?? "").replace(/^AX/, "");
+  if (t.length > 36 || /^(MenuBarItem|MenuBar)$/i.test(r)) return false;
+  return SECURITY_LABEL.test(t) || (SECURITY_BUTTON.test(t) && /^(Button|PopUpButton|MenuButton)$/i.test(r));
+}
 function riskyClickLabel(label, role = "", obs = null) {
   const t = String(label ?? "").trim();
   if (!t) return false;
+  if (securityClickLabel(t, role)) return true;
   if (/^(reply|reply all|reply to all|forward)$/i.test(t) && mailContext(obs)) return false;
   const w = t.split(/\s+/);
   return RISKY_LABEL.test(CONTAINER_ROLE.test(String(role ?? "")) && w.length > 4 ? w.slice(0, 2).join(" ") : t);
 }
+// Apps where a typed line and Return run as a command (or a script), on the Mac and on Windows
+// (where the helper names an app by its program file: WindowsTerminal, powershell, cmd ...).
+const TERMINAL_APP = /^(terminal|iterm|iterm2|warp|ghostty|alacritty|kitty|wezterm|wezterm-gui|hyper|tabby|script editor|automator|shortcuts|windows ?terminal|wt|windows powershell|powershell|powershell ise|pwsh|cmd|command prompt|openconsole|conhost|wsl|bash)(\.app|\.exe)?$/i;
+const isTerminal = (name) => TERMINAL_APP.test(String(name ?? "").trim());
+// Keys that run what is on a terminal's command line: Return (also ctrl+m / ctrl+j) and a paste
+// (a pasted line can end in a newline and run at once).
+const TERMINAL_RUN_KEY = /^(return|enter|kp_?enter|ctrl\+(m|j)|(cmd|ctrl)\+(shift\+)?v|shift\+insert)$/i;
+// Typed text that reads saved passwords, keys or browser logins: refused outright, never asked.
+const CRED_READ = /\bsecurity\s+(find-(generic|internet|certificate)-password|find-generic|find-internet|dump-keychain|export)\b|\.ssh([\\/]|\b)|\bid_(rsa|dsa|ecdsa|ed25519)\b|\.aws[\\/]credentials|\.keychain(-db)?\b|[\\/]keychains\b|\bLogin Data\b|\bCookies(\.sqlite|\.binarycookies)?\b|\bcmdkey\s+\/list|\bvaultcmd\b/i;
+// An address that runs code or reads local files, typed into a browser.
+const CODE_URL = /^\s*(javascript|data|file|vbscript):\S/i;
+// The app the step works in, as far as the page knows: the plan's look, the newest look, and an app
+// the task opened since (a chunk "open_app Terminal, type ls\n" plans while another app is in front).
+function frontApps(planObs, opened) {
+  return [planObs?.app?.name, lastObs?.app?.name, opened].filter(Boolean).map(String);
+}
+// Steps refused outright (a sentence, not a question): a terminal line that reads secrets, or a
+// script address typed into a browser.
+function stepRefusal(a, planObs, opened = null) {
+  const text = a.action === "type" ? a.text : ["fill", "set_value"].includes(a.action) ? a.value : null;
+  if (text == null || text === "") return null;
+  const apps = frontApps(planObs, opened);
+  const term = apps.find(isTerminal);
+  if (term && CRED_READ.test(String(text)))
+    return `I won't type that in ${term}: it would read saved passwords, keys or logins. If you need it, run it yourself.`;
+  if (apps.some((n) => BROWSER_APP.test(n)) && CODE_URL.test(String(text)))
+    return `I won't type a "${String(text).trim().split(":")[0].toLowerCase()}:" address into the browser: it can run code or read files on this computer.`;
+  return null;
+}
+const SETTINGS_APP = /^(system settings|system preferences|settings)$/i;
+const SWITCH_ROLE = /^(ax)?(switch|checkbox|toggle|popupbutton)$/i;
 // Send shortcuts too: Mail cmd+shift+d, Messages/Slack/Outlook cmd+return, Gmail cmd+enter.
 const RISKY_KEYS = /^(cmd\+(enter|return|backspace|delete)|cmd\+shift\+(delete|d|enter|return)|shift\+cmd\+(delete|d|enter|return)|cmd\+(option|alt)\+backspace)$/i;
 
@@ -1622,20 +1667,35 @@ function normKey(text) {
     .map((m) => (order[m] === 0 ? "cmd" : order[m] === 1 ? "ctrl" : order[m] === 2 ? "alt" : m));
   return [...mods, parts[parts.length - 1]].join("+");
 }
-function stepRisk(a, planObs, planRisk, task = "") {
+// ctx: { opened: an app the task opened since planObs was taken, prev: the step before this one }
+function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null } = {}) {
   if (a.action === "key" && a.text) a = { ...a, text: normKey(a.text) };
+  // A typed line break is a Return: in a message field it sends, in a form it submits.
+  const typedReturn = a.action === "type" && /[\r\n]/.test(a.text ?? "");
+  // In a terminal (or a script app) a line and Return, or a paste, runs a command: always asked.
+  const term = frontApps(planObs, opened).find(isTerminal);
+  if (term) {
+    const cmd = String(a.text ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 60);
+    if (typedReturn) return `run a command in ${term}: "${cmd}"`;
+    if (a.action === "key" && TERMINAL_RUN_KEY.test(String(a.text ?? "").replace(/super/i, "cmd"))) return `run a command in ${term} (key ${a.text})`;
+  }
   // "shown": a step replayed from something the user showed once, or planned by another provider's
   // model whose own word on risk Tact doesn't lean on. Nothing has judged it, so the steps that
   // could send, submit or delete without saying so by name always ask.
   const shown = planRisk === "shown";
   if (shown) {
     planRisk = "none";
-    if (a.action === "key" && /^(enter|return)$/i.test(a.text ?? "")) return "press Return (nothing has checked what it sets off here)";
+    if ((a.action === "key" && /^(enter|return)$/i.test(a.text ?? "")) || typedReturn) return "press Return (nothing has checked what it sets off here)";
     if (a.action === "key" && /^(delete|backspace|forward_?delete|del)$/i.test(a.text ?? "")) return `press ${a.text} (it may delete what is selected)`;
     if (/click$/.test(a.action) && !a.element && Array.isArray(a.point) && !a.target_label && !learnedSpotAt(a.point, planObs)) return "click at a spot that has no name";
   }
   const el = a.element && planObs?.elements.find((e) => e.id === a.element);
   if (/click$/.test(a.action) && el && riskyClickLabel(el.label, el.role, planObs)) return `click "${el.label}"`;
+  // System Settings (or a plan about an account): a switch, checkbox or pop-up there changes a
+  // setting of the Mac (sharing, passwords, FileVault, login items): asked first.
+  if (el && SWITCH_ROLE.test(String(el.role ?? "")) && (/click$/.test(a.action) || ["fill", "set_value", "select"].includes(a.action))
+      && (planRisk === "account" || frontApps(planObs, opened).some((n) => SETTINGS_APP.test(n))))
+    return `account (switch "${String(el.label || el.role).slice(0, 60)}")`;
   // A target named another way: a line read from the pixels ("s7"), or one to be found by name.
   const named = (a.element && /^s\d+$/.test(a.element) ? planObs?.seen?.find((w) => w.id === a.element)?.text : null)
     ?? a.target_label ?? a.label ?? (a.find != null ? findSpec(a.find)?.shown : null);
@@ -1664,10 +1724,23 @@ function stepRisk(a, planObs, planRisk, task = "") {
     const site = host.split(".").slice(-2, -1)[0] ?? host;
     if (!(site.length >= 3 && task.toLowerCase().includes(site))) return `open ${a.url}`;
   }
-  if (a.action === "key" && /^(enter|return)$/i.test(a.text)) {
+  if ((a.action === "key" && /^(enter|return)$/i.test(a.text)) || typedReturn) {
+    const MSG = /message|reply|comment|chat|compose|tweet|post/i;
     const f = lastObs?.elements.find((e) => e.focused);
-    if (f && /message|reply|comment|chat|compose|tweet|post/i.test(f.label)) return "send (Enter in a message field)";
+    if (f && MSG.test(f.label)) return "send (Enter in a message field)";
+    // typing into a named element clicks it first: that field is the one the Return lands in
+    if (typedReturn && (el && MSG.test(el.label ?? "") || planObs?.elements.find((e) => e.focused && MSG.test(e.label ?? "")))) return "send (Enter in a message field)";
     if (planRisk && planRisk !== "none") return `${planRisk} (Return)`;
+    // In a browser a typed line break sends a web chat or submits a form, whatever the field is
+    // called. Only the address bar (just focused with cmd+l, or named so) loads a page instead.
+    const browser = frontApps(planObs, opened).find((n) => BROWSER_APP.test(n));
+    if (typedReturn && browser) {
+      const ADDRESS = /address|url|location|smart search|search or enter|omnibox/i;
+      const f2 = (lastObs ?? planObs)?.elements.find((e) => e.focused);
+      const toAddress = (prev?.action === "key" && /^(cmd\+l|ctrl\+l|alt\+d|f6)$/i.test(normKey(prev.text ?? "")) && !a.element)
+        || (el ? ADDRESS.test(el.label ?? "") : f2 && ADDRESS.test(f2.label ?? ""));
+      if (!toAddress) return `submit (Return typed into a page in ${browser})`;
+    }
   }
   if (/click$/.test(a.action) && planRisk && planRisk !== "none" && !el) return `${planRisk} (click)`;
   return null;
@@ -1793,6 +1866,9 @@ function finishCountdown(ok) {
 }
 // Steps that always wait for an explicit OK, whatever the setting.
 const HARD_RISK = /send|post|reply|tweet|publish|message field|delete|trash|remove|erase|empty|backspace|purchase|buy|pay|checkout|order|account|password|security|privacy|transfer/i;
+// Also always an explicit OK (never the review countdown): a command in a terminal, and a click on a
+// security or permission button ("Always Allow", "Uninstall", "Log Out" ...).
+const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"));
 function undoSend() {
   if (!sendState) return false;
   clearTimeout(sendState.timer);
@@ -3032,7 +3108,9 @@ const agent = {
   async runAction(a, planObs, planRisk, m) {
     if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
     if (this.guiding) throw new StopTask("Guide mode never clicks or types.");
-    let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task); // after a file was read, naming a site no longer waives the ask
+    const refused = stepRefusal(a, planObs, m?.openedApp);
+    if (refused) { await logAction({ refused, action: a.action }); throw new StopTask(refused); }
+    let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task, { opened: m?.openedApp, prev: m?.prevAct }); // after a file was read, naming a site no longer waives the ask
     // Undoing a task the user just approved undoing: the app's own undo key is covered by that OK.
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
     // A trash or delete key acts on whatever is selected: name it, so a wrong selection shows.
@@ -3040,7 +3118,7 @@ const agent = {
     if (risk) {
       await helper.call("guard", { armed: false });
       const sendKey = a.action === "key" && /^(cmd|super)\+(shift\+)?(d|enter|return)$|^shift\+(cmd|super)\+d$/i.test(a.text ?? "");
-      const hard = sendKey || HARD_RISK.test(risk) || ["send", "delete", "purchase", "account", "submit"].includes(planRisk);
+      const hard = sendKey || hardAsk(risk) || ["send", "delete", "purchase", "account", "submit"].includes(planRisk);
       // The countdown is an allowlist: opening an address it shows, or a step of a plan marked
       // "other". Return, submit-like clicks and every other risky step still wait for an OK.
       const soft = /^open /.test(risk) || (planRisk === "other" && !/return|enter|submit|confirm|subscribe|sign|share|apply|save|ok\b/i.test(risk));
@@ -3081,6 +3159,9 @@ const agent = {
       ...(target ? { target_pid: target.pid } : {}) });
     // Out of sight, opening an app or a page changes which app the task works in.
     if (target && r.results?.[0]?.ok && ["open_app", "open_url"].includes(a.action)) await this.pin(true);
+    // The app in front from here on, for the next steps' asks (their plan's look may be older).
+    if (m && a.action === "open_app" && r.results?.[0]?.ok) m.openedApp = String(r.results[0].output?.front || a.name || "");
+    if (m) m.prevAct = a; // (a typed line right after cmd+l goes to the address bar)
     if (sig0 && r.results?.[0]?.ok) {
       await helper.once("screen_settled", FAST() ? 250 : 600);
       const d = sigDiff(sig0, (await helper.call("region_sig", sigArgs).catch(() => null))?.sig);
@@ -3904,12 +3985,15 @@ const agent = {
         signal: this.ctrl.signal, pointer: this.pointer, onLine: (l) => { if (l.thought) header = l; else if (l.do && l.do.action !== "screenshot") steps.push(l.do); else if (l.end) end = l; } });
       m.modelMs += now() - t0;
       const items = [];
+      let opened = null;
       const lines = steps.map((a, i) => {
-        const risk = stepRisk(a, obs, header.risk, task);
+        if (a.action === "open_app") opened = a.name;
+        const refused = stepRefusal(a, obs, opened);
+        const risk = refused ? null : stepRisk(a, obs, header.risk, task, { opened, prev: steps[i - 1] });
         const d = describeStep(a, obs);
         const f = a.element ? obs.elements.find((e) => e.id === a.element)?.frame : a.coordinate ? targetFrame(a) : null;
         if (f) items.push(f.length === 4 ? { shape: "box", frame: f.map(Number), step: i + 1, text: d.slice(0, 40) } : { shape: "number", at: f, step: i + 1, text: d.slice(0, 40) });
-        return `${i + 1}. ${d}${risk ? `  (would ask your OK: ${risk})` : ""}`;
+        return `${i + 1}. ${d}${refused ? `  (would refuse: ${refused})` : risk ? `  (would ask your OK: ${risk})` : ""}`;
       });
       if (items.length) await helper.call("draw", { items, ms: 60000, clear: true }).catch(() => {});
       lines.forEach((l) => ui.log(`dry run ${l}`));
