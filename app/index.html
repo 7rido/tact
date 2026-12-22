@@ -3416,7 +3416,7 @@ const agent = {
           if (checkPasses(pc.check, o)) return true;
           checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
           failed = `after step ${pc.n} (${pc.a.action} ${pc.label || pc.a.text || ""}) expected "${pc.check}" but it is not on screen`;
-          failSig = { a: pc.a, what: pc.label || pc.a.text || "", kind: "check" };
+          failSig = { a: pc.a, what: pc.label || pc.a.text || "", kind: `check ${pc.check}` };
           history.push(`- ${pc.a.action} ${pc.label || pc.a.text || ""}: expected "${pc.check}", not found`);
           return false;
         };
@@ -3587,7 +3587,7 @@ const agent = {
                 spotMissed(act, stepObs);
                 checkMiss = { changed: o.elements_hash !== planObs.elements_hash };
                 failed = `after step ${n} (${a.action} ${label || a.text || ""}) expected "${line.check}" but it is not on screen`;
-                failSig = { a, what: label || a.text || "", kind: "check" };
+                failSig = { a, what: label || a.text || "", kind: `check ${line.check}` };
                 history.push(`- ${a.action} ${label || a.text || ""}: expected "${line.check}", not found`);
                 return;
               }
@@ -3654,11 +3654,13 @@ const agent = {
         }
         if (failed) {
           ui.log(`replan: ${failed}`);
-          if (failSig) {
-            // Same action, same target (a name, or a spot to about 20 px), same kind of failure.
+          const spot = failSig && !failSig.what && Array.isArray(failSig.a.coordinate) ? failSig.a.coordinate.map((v) => Math.round(Number(v) / 20) * 20).join(",") : "";
+          // (a step with no name and no spot, such as an unlabeled element, can't be told apart: not counted)
+          if (failSig && (failSig.what || spot)) {
+            // Same action, same target (a name, or a spot to about 20 px), same kind of failure
+            // (for a check that missed, the same words expected).
             const { a: fa, what, kind } = failSig;
-            const spot = !what && Array.isArray(fa.coordinate) ? fa.coordinate.map((v) => Math.round(Number(v) / 20) * 20).join(",") : "";
-            const key = `${fa.action}|${String(what).trim().toLowerCase()}|${spot}|${kind}`;
+            const key = `${fa.action}|${String(what).trim().toLowerCase()}|${spot}|${String(kind).trim().toLowerCase()}`;
             const times = (sameFails.get(key) ?? 0) + 1; sameFails.set(key, times);
             const shown = what ? JSON.stringify(maskSecrets(String(what)).slice(0, 60)) : spot ? `the spot at ${spot}` : String(fa.action).replace(/_/g, " ");
             if (times >= 3) throw new StopTask(`I keep failing at ${shown}, so I've stopped rather than try it again. Tell me another way to do it, or do that step yourself.`);
@@ -3772,7 +3774,8 @@ const agent = {
       const why = /^You took over/.test(say) ? "takeover" : !canResume(this, m) ? null
         : /^That's taking too long\. /.test(say) ? "budget" : /^Something went wrong/.test(say) ? "error" : null;
       if (why && !m.dry && !m.guide && !selfTest.running)
-        resumable = { task: task.split(RESUME_MARK)[0], done: history.filter((h) => h.startsWith("- ")).slice(-12), at: Date.now(), why };
+        resumable = { task: task.split(RESUME_MARK)[0], at: Date.now(), why,
+          done: history.filter((h) => h.startsWith("- ") && !/FAILED|: expected ".*", not found$|^- (This same step|The screen did change|Claimed done)/.test(h)).slice(-12) };
       ui.stats(stats); ui.status(unheard ? NOT_HEARD : say); ui.log(`→ ${say}  [${stats}]`, `→ ${sayKept}  [${stats}]`);
       this.lastSay = say; this.lastMetrics = m; this.lastStats = stats;
       if (say && !unheard && !m.dry && !m.guide && !selfTest.running) { // what was said and done, for the next thing the user says

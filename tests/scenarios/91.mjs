@@ -11,4 +11,12 @@ export default async ({ a, t, sleep, J, prompts }) => {
   t("  after 3 plans, with the 4th reply never asked for", plans.length === 3 && (globalThis.__sampleTexts ?? []).length === 1, `${plans.length} plan(s), ${(globalThis.__sampleTexts ?? []).length} reply(ies) left`);
   t("  the 3rd plan was told the step failed twice", /This same step has failed twice \(left_click "A made-up name that never shows"\): don't try it again/.test(plans[2] ?? ""));
   t("  and the 2nd was not", !/failed twice/.test(plans[1] ?? ""));
+
+  // The same click whose check misses with different words each time is not the same failure.
+  const p1 = prompts.length;
+  const other = (i) => J({ thought: `click, then look for heading ${i}`, risk: "none" }, { do: { action: "left_click", element: "e1" }, check: `A made-up heading number ${i}` }, { end: true, done: true, say: "Done." });
+  globalThis.__sampleTexts = [other(1), other(2), other(3), J({ thought: "it's there now", risk: "none" }, { end: true, done: true, say: "Found the example heading." })];
+  await a.run("find the example heading"); await sleep(200); while (a.running) await sleep(50);
+  const plans2 = prompts.slice(p1).filter((p) => !/A Mac agent says/.test(p));
+  t("a click whose check misses with other words each time doesn't count as the same failure", a.lastSay === "Found the example heading." && plans2.length === 4 && !plans2.some((p) => /failed twice/.test(p)), `${a.lastSay} · ${plans2.length} plan(s)`);
 };
