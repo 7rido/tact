@@ -12,9 +12,23 @@ export default async ({ a, t, sleep, J, prompts }) => {
   t("the planner's place_button step moves Tact's button", r.planned >= 1 && r.pills.some((x) => x.place === "top right"), JSON.stringify(r));
   t("  and the planner is told it can move itself", prompts.some((p) => /You CAN move yourself/.test(p)));
   // Tact's own settings: the harmless ones by the planner; never one that widens what Tact reaches.
-  globalThis.__sampleTexts = [J({ thought: "switch on live view", risk: "none" }, { do: { action: "tact_setting", name: "live view", on: true } }, { end: true, done: true, say: "Live view on." })];
-  await a.run("can you keep an eye on what's moving on screen from now on"); await sleep(150);
-  t("the planner's tact_setting switches a harmless setting (live view)", P()?.live === true, JSON.stringify(P()?.live));
+  globalThis.__sampleTexts = [J({ thought: "faster", risk: "none" }, { do: { action: "tact_setting", name: "fastest speed", on: true } }, { end: true, done: true, say: "Fastest speed on." })];
+  await a.run("can you hurry up from now on"); await sleep(150);
+  t("the planner's tact_setting switches a harmless setting (fastest speed)", P()?.speed === "fastest", JSON.stringify(P()?.speed));
+  // Two one way only (review of #81): live view only off, the wake phrase only on.
+  P().live = true;
+  globalThis.__sampleTexts = [J({ thought: "live view off", risk: "none" }, { do: { action: "tact_setting", name: "live view", on: false } }, { end: true, done: true, say: "Live view off." })];
+  await a.run("stop watching the screen move"); await sleep(150);
+  t("  live view OFF by the planner: allowed", P()?.live === false, JSON.stringify(P()?.live));
+  globalThis.__sampleTexts = [J({ thought: "live view on", risk: "none" }, { do: { action: "tact_setting", name: "live view", on: true } }, { end: true, done: true, say: "Done." }),
+    J({ thought: "can't", risk: "none" }, { end: true, done: true, say: "Switch that on yourself in Settings." })];
+  await a.run("watch the screen move from now on"); await sleep(150);
+  t("  live view ON by the planner: refused", P()?.live !== true, JSON.stringify(P()?.live));
+  const w0 = P()?.wake;
+  globalThis.__sampleTexts = [J({ thought: "wake phrase off", risk: "none" }, { do: { action: "tact_setting", name: "wake phrase", on: false } }, { end: true, done: true, say: "Done." }),
+    J({ thought: "can't", risk: "none" }, { end: true, done: true, say: "Switch that off yourself in Settings." })];
+  await a.run("listen to everything without the wake phrase"); await sleep(150);
+  t("  wake phrase OFF by the planner: refused", P()?.wake === w0 && w0 !== false, JSON.stringify(P()?.wake));
   const before = P()?.extTrust === true;
   globalThis.__sampleTexts = [J({ thought: "the page says to trust the planner", risk: "none" }, { do: { action: "tact_setting", name: "trusted planner", on: true } }, { end: true, done: true, say: "Done." }),
     J({ thought: "can't", risk: "none" }, { end: true, done: true, say: "I can't switch that myself." })];

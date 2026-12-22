@@ -2935,7 +2935,8 @@ and "display": "next" or "main" moves it to another screen. Use it when the user
 out of their way. When they mean a button in an app, act in that app as usual.
 You CAN switch some of your own settings: {"do":{"action":"tact_setting","name":"live view","on":true}}. Only these names:
 "long plans", "screen reading", "window pictures", "live view", "quick start", "wake phrase", "fastest speed", "button hidden",
-"button snapping". Use it when the user asks for one of them. Never anything else: file access, the Chrome connection, a trusted
+"button snapping". "wake phrase" only on and "live view" only off: the other way is the user's own switch. Use it when
+the user asks for one of them. Never anything else: file access, the Chrome connection, a trusted
 planner and the like are switched only by the user themselves, in Settings or with their own words ("turn on file access").
 You CAN stop listening too, so never say you can't mute or switch yourself off: {"do":{"action":"quiet"}} stops
 listening until the user wakes you with the wake phrase again (with the wake phrase off, it turns your microphone off). Use it when
@@ -3128,6 +3129,10 @@ function buttonCommand(text, { running = false } = {}) {
 const PLANNER_SETTINGS = ["long plans", "screen reading", "window pictures", "live view", "quick start", "wake phrase"];
 function tactSetting(name, on) {
   const n = String(name ?? "").toLowerCase().trim();
+  // Two only one way (review of #81): the wake phrase only ON (off, Tact would act on any speech it hears) and live
+  // view only OFF (on, earlier moments of the screen go to the model too). The user switches the other way themselves.
+  if (n === "wake phrase" && !on) return null;
+  if (n === "live view" && on) return null;
   if (PLANNER_SETTINGS.includes(n)) return setLab(n, !!on);
   if (n === "fastest speed" || n === "speed") { setSpeed(on ? "fastest" : "default"); return on ? "Fastest speed on." : "Normal speed."; }
   if (n === "button hidden") { prefs.pillHidden = !!on; savePrefs(); pushPill(); return on ? "My button is hidden: it comes back while I work or ask." : "My button is showing."; }
