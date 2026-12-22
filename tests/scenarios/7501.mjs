@@ -27,6 +27,10 @@ export default async ({ a, t, sleep, J, E, filler, el, emit, sent, acts }) => {
   // A click at a picture's spot: the point (screen points).
   r = await run("click the example spot", { action: "left_click", point: [300, 200], label: "Open" });
   t("a click at a spot sends that spot", r.avoids.some((x) => JSON.stringify(x.frames) === "[[300,200]]"), JSON.stringify(r.avoids));
+  // A drag: the whole way it goes, so the button isn't where it starts either.
+  r = await run("drag the example slider", { action: "left_click_drag", start_point: [100, 400], point: [500, 420] });
+  const way = r.avoids.find((x) => x.frames?.length)?.frames ?? [];
+  t("a drag sends the whole way it goes, its start included", way.some((f) => f.length === 4 && f[0] <= 100 && f[1] <= 400 && f[0] + f[2] >= 500 && f[1] + f[3] >= 420), JSON.stringify(r.avoids));
 
   // Resized by hand: prefs and the Settings slider follow; nothing is sent back to the helper.
   const n = (globalThis.__settings ?? []).length;

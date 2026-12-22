@@ -950,18 +950,21 @@ final class Pill {
 
     /// pill_avoid: keep off these (top-left global points); none: back home. Replies once it is there.
     func avoid(_ frames: [CGRect]) -> [String: Any] {
-        var out: [String: Any] = [:]
+        var out: [String: Any] = [:], moved = false
         DispatchQueue.main.sync { [self] in
             build()
+            let before = dodge?.anchor ?? anchor
             avoid = frames.filter { $0.width > 0 && $0.height > 0 }.map(Self.cocoa)
             if avoid.isEmpty { dodge = nil }
             // A hidden button ("Hide to the menu bar") stays hidden; it is placed when it shows.
             if panel.isVisible { apply(animated: true) }
-            out = ["dodging": dodge != nil, "glass": Self.topLeft(shownFrame.insetBy(dx: GlassView.pad, dy: GlassView.pad))]
+            moved = !avoid.isEmpty && (dodge?.anchor ?? anchor) != before
+            out = ["dodging": dodge != nil, "moved": moved, "glass": Self.topLeft(shownFrame.insetBy(dx: GlassView.pad, dy: GlassView.pad))]
         }
-        // The click must not land on the button on its way: answer when it has got there.
+        // The click must not land on the button on its way: when it stood aside, answer once it has
+        // got there. (Not moved, or going home: at once.)
         let wait = settledAt.timeIntervalSinceNow
-        if wait > 0 { Thread.sleep(forTimeInterval: min(wait + 0.02, 0.5)) }
+        if moved, wait > 0 { Thread.sleep(forTimeInterval: min(wait + 0.02, 0.5)) }
         return out
     }
 
