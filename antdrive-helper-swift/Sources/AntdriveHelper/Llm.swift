@@ -20,7 +20,8 @@ import Foundation
 import Security
 
 enum Keys {
-    static let service = "dev.antdrive.keys"
+    /// A second install of Tact.app (TACT_PROFILE) keeps its own keys, under its own service name.
+    static let service = ProcessInfo.processInfo.environment["TACT_KEYS_SERVICE"].flatMap { $0.hasPrefix("dev.antdrive.keys.") ? $0 : nil } ?? "dev.antdrive.keys"
     static func account(_ provider: String, _ host: String) -> String { "\(provider)@\(host.lowercased())" }
     private static func query(_ provider: String, _ host: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account(provider, host)]

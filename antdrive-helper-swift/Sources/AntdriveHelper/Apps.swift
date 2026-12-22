@@ -5,11 +5,12 @@ import Foundation
 
 enum Apps {
     /// Tact's own windows, whichever way it runs: the Claude app and its installed artifact apps
-    /// (com.anthropic.claudefordesktop.artifact-app.<hash>), or Tact.app (dev.antdrive.tact).
+    /// (com.anthropic.claudefordesktop.artifact-app.<hash>), or Tact.app (dev.antdrive.tact, or
+    /// dev.antdrive.tact.<profile> for a second install).
     /// Never a target, never in a screenshot.
     static func isClaude(_ bundleID: String?) -> Bool {
         guard let b = bundleID else { return false }
-        return b == "com.anthropic.claude" || b.hasPrefix("com.anthropic.claudefordesktop") || b == "dev.antdrive.tact"
+        return b == "com.anthropic.claude" || b.hasPrefix("com.anthropic.claudefordesktop") || b == "dev.antdrive.tact" || b.hasPrefix("dev.antdrive.tact.")
     }
 
     /// The app the user is working in. When Antdrive's own panel has focus (the user just typed a

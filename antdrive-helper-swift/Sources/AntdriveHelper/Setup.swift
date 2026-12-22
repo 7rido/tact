@@ -76,10 +76,11 @@ enum Setup {
 }
 
 /// Where Tact keeps its things on this Mac: ~/.antdrive. ANTDRIVE_ROOT moves it, for a test copy
-/// that must not touch the real one.
+/// that must not touch the real one. TACT_DATA_DIR moves it for a second install of Tact.app that
+/// keeps its own things (build-app.sh with TACT_PROFILE): a real install, so its keys stay in the Keychain.
 enum Root {
-    static let dir: URL = ProcessInfo.processInfo.environment["ANTDRIVE_ROOT"].map { URL(fileURLWithPath: $0) }
-        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".antdrive")
+    static let dir: URL = (ProcessInfo.processInfo.environment["ANTDRIVE_ROOT"] ?? ProcessInfo.processInfo.environment["TACT_DATA_DIR"])
+        .map { URL(fileURLWithPath: $0) } ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".antdrive")
 }
 
 /// One Tact at a time. Tact can now be opened two ways (inside the Claude app, or as its own app);

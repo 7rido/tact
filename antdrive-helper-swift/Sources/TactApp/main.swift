@@ -18,6 +18,26 @@ import WebKit
 let env = ProcessInfo.processInfo.environment
 let homeDir: String = (env["TACT_HOME"] ?? NSHomeDirectory()).replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
 
+// A second install (build-app.sh with TACT_PROFILE, e.g. "Tact Claude") keeps its own things: the page
+// still says ~/.antdrive and ~/Library/Logs/Antdrive, and those paths are moved here to the folders named
+// in Info.plist, so the page stays the same file everywhere. The helper is told the same (TACT_DATA_DIR),
+// and keeps its keys under its own Keychain service. A plain Tact.app has none of these keys.
+let info = Bundle.main.infoDictionary ?? [:]
+func folderName(_ key: String) -> String? {
+    guard let v = info[key] as? String, !v.isEmpty, !v.contains("/"), v != ".", v != ".." else { return nil }
+    return v
+}
+let dataFolder = folderName("TactDataFolder"), logsFolder = folderName("TactLogsFolder")
+let keysService = (info["TactKeysService"] as? String).flatMap { $0.hasPrefix("dev.antdrive.keys.") ? $0 : nil }
+func movedPath(_ p: String) -> String {
+    func move(_ from: String, _ to: String?) -> String? {
+        guard let to else { return nil }
+        let a = homeDir + "/" + from, b = homeDir + "/" + to
+        return p == a ? b : p.hasPrefix(a + "/") ? b + p.dropFirst(a.count) : nil
+    }
+    return move(".antdrive", dataFolder) ?? move("Library/Logs/Antdrive", logsFolder.map { "Library/Logs/" + $0 }) ?? p
+}
+
 struct ShellError: Error { let message: String; init(_ m: String) { message = m } }
 
 final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
@@ -159,7 +179,7 @@ final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMe
     func path(_ any: Any?) throws -> String {
         guard var p = any as? String, !p.isEmpty else { throw ShellError("EINVAL: a path is needed") }
         if p == "~" { p = homeDir } else if p.hasPrefix("~/") { p = homeDir + p.dropFirst(1) } else if !p.hasPrefix("/") { p = homeDir + "/" + p }
-        return p
+        return movedPath(p)
     }
 
     func handle(_ op: String, _ a: [String: Any]) throws -> Any? {
@@ -287,7 +307,9 @@ final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMe
         var e = env
         for k in ["TACT_HOME", "TACT_PAGE", "TACT_TASK", "TACT_HIDDEN", "TACT_HELPER", "TACT_INSPECT"] { e.removeValue(forKey: k) }
         // A test copy keeps its own things: the helper's root folder follows the stand-in home.
-        if env["TACT_HOME"] != nil { e["ANTDRIVE_ROOT"] = homeDir + "/.antdrive" }
+        if env["TACT_HOME"] != nil { e["ANTDRIVE_ROOT"] = movedPath(homeDir + "/.antdrive") }
+        else if let d = dataFolder { e["TACT_DATA_DIR"] = homeDir + "/" + d }
+        if let k = keysService { e["TACT_KEYS_SERVICE"] = k }
         for (k, v) in a["env"] as? [String: String] ?? [:] { e[k] = v }
         p.environment = e
         if let cwd = a["cwd"] as? String { p.currentDirectoryURL = URL(fileURLWithPath: (try? path(cwd)) ?? homeDir) }
