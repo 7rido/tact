@@ -9,6 +9,7 @@ name: release-mac
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:   # a test run by hand: builds the .dmg and keeps it as a workflow artifact, no release
 permissions:
   contents: read
 jobs:
@@ -30,7 +31,15 @@ jobs:
         working-directory: antdrive-helper-swift
         shell: bash
         run: ./make-dmg.sh
+      - name: Keep the .dmg (a test run by hand)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Tact-mac-dmg
+          path: dist/Tact.dmg
+          if-no-files-found: error
       - name: Put the .dmg on the release (a DRAFT, if the tag has none yet)
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
