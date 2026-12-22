@@ -1383,12 +1383,18 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
   // Tried again (twice at most, after 0.6 s and 1.5 s) when the model is busy or goes silent, but only
   // while no plan line has come out yet, so no step can have run. A reply that goes silent (30 s before
   // any sign of life, 15 s once it streams; thinking counts as life) is cut off and counts as busy.
+  // The silence limit is for Claude in the Claude app (sample), whose stream reports thinking. A call
+  // through the helper (Tact.app, the user's own key) doesn't pass thinking on, so a model that thinks
+  // long before its first word would look silent: those keep the helper's own time limits (90-180 s),
+  // whose "timed out" is tried again below like any busy answer.
+  const askPics = imageBlob ? [...film.map((f) => f.blob), imageBlob] : [];
+  const viaHelper = !!(HELPER_12 && extChoice() && extTakes(extChoice(), askPics.filter(Boolean)));
   let r = null;
   for (let attempt = 0; ; attempt++) {
     const watch = new AbortController(), pass = () => watch.abort();
     signal?.addEventListener("abort", pass, { once: true });
     let alive = now(), lively = false, stalled = false;
-    const timer = setInterval(() => { if (now() - alive > (lively ? STALL_FLOWING_MS : STALL_FIRST_MS)) { stalled = true; watch.abort(); } }, 250);
+    const timer = viaHelper ? null : setInterval(() => { if (now() - alive > (lively ? STALL_FLOWING_MS : STALL_FIRST_MS)) { stalled = true; watch.abort(); } }, 250);
     try {
       r = await askModel(prompt, { images: imageBlob ? [...film.map((f) => f.blob), imageBlob] : undefined, video: clip?.path ?? null, signal: watch.signal, quick: quick && !imageBlob,
         onAlive: () => { alive = now(); lively = true; }, onText: ({ text }) => { if (text) feed(text, false); } });
@@ -1402,7 +1408,7 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
       await new Promise((res) => setTimeout(res, attempt === 0 ? 600 : 1500));
       if (signal?.aborted) throw err;
       consumed = 0; // nothing of the failed try came out as a plan line
-    } finally { clearInterval(timer); signal?.removeEventListener("abort", pass); }
+    } finally { if (timer) clearInterval(timer); signal?.removeEventListener("abort", pass); }
   }
   feed(r.text, true);
   if (m && r.ext) m.ext = r.modelApplied;
