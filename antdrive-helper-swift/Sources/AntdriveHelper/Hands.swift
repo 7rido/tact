@@ -7,6 +7,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 let adMagic: Int64 = 0x414E_5444_5249_5645 // "ANTDRIVE"
 
@@ -109,6 +111,14 @@ enum Hands {
             let t = Date()
             moveMs = 0
             do {
+                // Password managers and sign-in prompts: never any input, private mode or not, and never opened.
+                if !["open_app", "open_url", "wait", "files"].contains(name),
+                   Privacy.isAlwaysHidden((targetApp() ?? Apps.userFront())?.bundleIdentifier) {
+                    throw HelperError(Privacy.hiddenRefusal)
+                }
+                if name == "open_app", let n = a["name"] as? String, Privacy.hiddenApp(named: n) {
+                    throw HelperError(Privacy.hiddenRefusal)
+                }
                 // Private mode: no input into an app the user didn't pick (opening an allowed app is fine).
                 if Privacy.isOn, !["open_app", "wait", "files"].contains(name), !Privacy.allows((targetApp() ?? Apps.userFront())?.bundleIdentifier) {
                     throw HelperError("private mode: this app isn't shared with Tact")
@@ -221,7 +231,7 @@ enum Hands {
             if at != nil { try requireAim() }
             guard let ev = CGEvent(scrollWheelEvent2Source: source(), units: .line, wheelCount: 2,
                                    wheel1: dy, wheel2: dx, wheel3: 0) else { throw HelperError("scroll event") }
-            if !mods.isEmpty { ev.flags = mods }
+            ev.flags = mods // [] unless modifiers were asked for: a held key must not leak in
             // Out of sight the pointer isn't there: say where the scroll happens.
             if targetPid != nil { ev.location = at ?? targetCentre() ?? ev.location }
             post(ev)
@@ -446,8 +456,10 @@ enum Hands {
             ev.setDoubleValueField(.mouseEventPressure, value: pressed ? 1 : 0)
             if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(type) { mouseNumber += 1 }
             ev.setIntegerValueField(.mouseEventNumber, value: mouseNumber)
-            ev.flags = []
         }
+        // No modifiers unless asked for: the source is the HID system state, so a cmd or shift the
+        // person happens to hold would otherwise turn a click into a cmd-click (callers set their own).
+        ev.flags = []
         return ev
     }
 
@@ -500,7 +512,7 @@ enum Hands {
             let d = try mouse(down, p, b), u = try mouse(up, p, b)
             for ev in [d, u] {
                 ev.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-                if !flags.isEmpty { ev.flags = flags }
+                ev.flags = flags // [] unless modifiers were asked for
             }
             post(d); pause(12_000, fastUs: 6_000)
             post(u); pause(30_000, fastUs: count > 1 ? 20_000 : 8_000)
@@ -517,13 +529,72 @@ enum Hands {
         post(try mouse(.leftMouseUp, b, .left))
     }
 
-    /// Unicode typing independent of the keyboard layout, 20 UTF-16 units per event.
-    /// One character per key event: on macOS 26, events carrying several characters are dropped
-    /// (measured in TextEdit), so a 20-character chunk typed nothing at all.
+    /// Typing: unicode key events, one per character. Line breaks are made "\n" first ("\r\n" is one
+    /// Character that macOS 26 drops). In chat apps a line break inside the text is the app's new-line
+    /// key (shift+Return), so a message of several lines isn't sent line by line. Typing never presses
+    /// a real Return: that could send a message or submit a form, which the page asks about before a
+    /// `key Return`, not before typed text.
     static func typeText(_ text: String, _ state: HelperState) throws {
         // Checked here, where every typed text passes (type, fill, set_value's fallback): a click
         // can land focus in a password field that wasn't the one planned.
         if AX.focusedIsSecure(pid: targetPid) { throw HelperError(AX.secureRefusal) }
+        let app = (targetApp() ?? NSWorkspace.shared.frontmostApplication)?.bundleIdentifier
+        let plan = typePlan(text, newline: newlineKey(app))
+        for (i, step) in plan.enumerated() {
+            switch step {
+            case .text(let s): try typeChars(s, state)
+            case .key(let k):
+                if state.abort { throw HelperError("aborted while typing") }
+                try keyCombo(k)
+                // A key can move focus on: look again before typing on.
+                if i < plan.count - 1 {
+                    pause(40_000, fastUs: 15_000)
+                    if AX.focusedIsSecure(pid: targetPid) { throw HelperError(AX.secureRefusal) }
+                }
+            }
+        }
+    }
+
+    enum TypeStep: Equatable { case text(String), key(String) }
+    /// Chat apps where Return sends: the key that starts a new line in the message instead.
+    /// (Messages documents Option-Return; the others take Shift-Return.)
+    static let chatNewline: [String: String] = [
+        "com.apple.mobilesms": "alt+Return",                // Messages
+        "com.tinyspeck.slackmacgap": "shift+Return",        // Slack
+        "com.hnc.discord": "shift+Return",                  // Discord
+        "net.whatsapp.whatsapp": "shift+Return",            // WhatsApp
+        "ru.keepcoder.telegram": "shift+Return",            // Telegram
+        "com.tdesktop.telegram": "shift+Return",            // Telegram Desktop
+        "com.microsoft.teams2": "shift+Return",             // Microsoft Teams
+        "org.whispersystems.signal-desktop": "shift+Return", // Signal
+    ]
+    static func newlineKey(_ bundleID: String?) -> String? { bundleID.flatMap { chatNewline[$0.lowercased()] } }
+
+    /// What to type: "\r\n" and "\r" become "\n". Outside chat apps (newline nil) that is all: the text,
+    /// line breaks included, is typed as characters, as before. In a chat app each line break inside the
+    /// text becomes the app's new-line key; one at the very end stays a typed "\n" character, as before
+    /// (never a Return key press).
+    static func typePlan(_ text: String, newline: String?) -> [TypeStep] {
+        let t = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        guard let newline else { return t.isEmpty ? [] : [.text(t)] }
+        let trailing = t.hasSuffix("\n")
+        let body = trailing ? String(t.dropLast()) : t
+        var out: [TypeStep] = []
+        let parts = body.split(separator: "\n", omittingEmptySubsequences: false)
+        for (i, p) in parts.enumerated() {
+            if !p.isEmpty { out.append(.text(String(p))) }
+            if i < parts.count - 1 { out.append(.key(newline)) }
+        }
+        if trailing {
+            if case .text(let last)? = out.last { out[out.count - 1] = .text(last + "\n") } else { out.append(.text("\n")) }
+        }
+        return out
+    }
+
+    /// Unicode typing independent of the keyboard layout.
+    /// One character per key event: on macOS 26, events carrying several characters are dropped
+    /// (measured in TextEdit), so a 20-character chunk typed nothing at all.
+    static func typeChars(_ text: String, _ state: HelperState) throws {
         for ch in text {
             if state.abort { throw HelperError("aborted while typing") }
             let units = Array(String(ch).utf16) // 1 unit, or 2 for emoji and other surrogate pairs
@@ -621,9 +692,17 @@ enum Hands {
         let k = state.toScreen
         let x = state.origin.x + r[0].doubleValue * k, y = state.origin.y + r[1].doubleValue * k
         let w = abs(r[2].doubleValue - r[0].doubleValue) * k, h = abs(r[3].doubleValue - r[1].doubleValue) * k
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("antdrive-frames/zoom-\(state.frameId).png").path
-        try run("/usr/sbin/screencapture", ["-x", "-R", "\(Int(x)),\(Int(y)),\(Int(w)),\(Int(h))", path])
-        return ["image_path": path]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("antdrive-frames/zoom-\(state.frameId).png")
+        // The same filter as every other capture (not screencapture, which shows everything): no Claude
+        // app, no password manager, and in private mode only the shared apps.
+        let shot = try Capture.shared.grab(rect: CGRect(x: x, y: y, width: w, height: h), maxSide: 8192)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { throw HelperError("png encoder unavailable") }
+        CGImageDestinationAddImage(dest, shot.image, nil)
+        guard CGImageDestinationFinalize(dest) else { throw HelperError("png encode failed") }
+        try (data as Data).write(to: url)
+        return ["image_path": url.path]
     }
 
     static func run(_ exe: String, _ args: [String]) throws {

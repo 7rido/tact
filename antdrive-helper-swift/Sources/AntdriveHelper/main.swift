@@ -14,6 +14,7 @@
 import AppKit
 import Foundation
 import Speech
+import Carbon.HIToolbox
 
 Setup.runIfOpenedByHand() // a double-click in Finder: set this Mac up, say so, quit (Setup.swift)
 Disclaim.reexecIfNeeded()
@@ -25,6 +26,7 @@ let actQueue = DispatchQueue(label: "antdrive.act")
 
 TakeoverGuard.start(state)
 Hands.watchRealActivation()
+Capture.watchHiddenApps(on: cmdQueue) // password managers never reach the live stream (Privacy.alwaysHidden)
 Out.event("ready", ["protocol": protocolVersion, "pid": Int(getpid())])
 
 Thread.detachNewThread {
@@ -230,6 +232,26 @@ func handle(_ line: String) {
             let r = Keys.prompt(provider: p, name: args["name"] as? String ?? p, host: h)
             Out.ok(id: id, ["result": r, "saved": r == "saved", "host": h])
         }
+    case "safety_selftest":
+        // The input-safety rules on their own, for tests: nothing is typed, opened or looked at.
+        //   {labels: [..]} -> password_like: [Bool]  (a field label Tact won't type into)
+        //   {bundle_ids: [..]} -> hidden: [Bool]     (Privacy.alwaysHidden)
+        //   {text, bundle_id?} -> plan: [{text} | {key}]  (how typing splits at line breaks)
+        //   {secure_input_pids: [pid]} -> secure_input: {on, blocks}  (would Secure Input stop typing to these?)
+        var out: [String: Any] = [:]
+        if let ps = args["secure_input_pids"] as? [NSNumber] {
+            out["secure_input"] = ["on": IsSecureEventInputEnabled(), "blocks": AX.secureInputBlocks(ps.map { $0.int32Value })]
+        }
+        if let l = args["labels"] as? [String] { out["password_like"] = l.map(AX.looksLikePassword) }
+        if let b = args["bundle_ids"] as? [String] { out["hidden"] = b.map { Privacy.isAlwaysHidden($0) } }
+        // {app_names: [..]} -> hidden_names: [Bool]  (would open_app refuse this name? nothing is opened)
+        if let n = args["app_names"] as? [String] { out["hidden_names"] = n.map { Privacy.hiddenApp(named: $0) } }
+        if let t = args["text"] as? String {
+            out["plan"] = Hands.typePlan(t, newline: Hands.newlineKey(args["bundle_id"] as? String)).map { step -> [String: String] in
+                switch step { case .text(let s): ["text": s]; case .key(let k): ["key": k] }
+            }
+        }
+        Out.ok(id: id, out)
     case "key_check":
         // {provider, base_url} -> {ok, why?, models?}: asks the provider whether it takes the saved key.
         let p = args["provider"] as? String ?? "", b = args["base_url"] as? String ?? ""
