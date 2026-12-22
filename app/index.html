@@ -5128,6 +5128,9 @@ function lateWake(text) {
   const t = String(text ?? "").trim();
   const tails = [t.replace(LEADING_FILLERS, "")];
   for (const m of t.matchAll(/[.!?;]+\s+/g)) tails.push(t.slice(m.index + m[0].length));
+  // "… and then hey Tact, open Notes": the wake phrase in the middle of other talk (a video playing, someone
+  // in the room) with no sentence end before it. Only "hey/okay" with the name's own spellings.
+  for (const m of t.matchAll(/(?<=[\s,])(?:hey|hi|hello|okay|ok)[\s,.!]+(?:tact|takt|tackt)\b/gi)) tails.push(t.slice(m.index));
   for (const x of tails) for (const y of [x.replace(LEADING_SOUNDS, "").trim(), x.replace(LEADING_FILLERS, "").trim()]) {
     if (!y) continue;
     const m = y.match(WAKE_LATE_RE); if (m) return m[1].trim();
@@ -5150,8 +5153,8 @@ const STOP_START_RE = new RegExp(`^${STOP_LEAD}(?:stop|cancel|abort|halt)\\b(?!-
 const isStop = (t, running = false) => { const x = String(t ?? "").trim(); return STOP_RE.test(x) || (running && STOP_START_RE.test(x)); };
 // Loose ways to say it count too (owner's Mac, 19 Dec: "put yourself on mute" got "I can't mute
 // just myself"). Only phrasings about Tact itself: "can you mute?" is about the Mac's sound.
-const MUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*|(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:just\s+)?(?:mute yourself|(?:put|set) yourself (?:on|to) mute|go on mute|go quiet|stay quiet|keep quiet|be quiet|stop listening(?: to me)?|turn yourself off|switch yourself off|turn (?:off )?your (?:mic|microphone)(?: off)?|turn off your (?:mic|microphone))(?:[\s,]+(?:please|now|for now|for a (?:bit|while|minute)|tact))*[\s.!?]*)$/i;
-const UNMUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:unmute|wake up|start listening|listen)(?:[\s,]+(?:please|now|tact))*[\s.!]*$/i;
+const MUTE_RE = /^(?:(?:(?:hey|ok|okay)[\s,]+)?tact[\s,.!]*)?(?:(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*|(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:just\s+)?(?:mute yourself|(?:put|set) yourself (?:on|to) mute|go on mute|go quiet|stay quiet|keep quiet|be quiet|stop listening(?: to me)?|turn yourself off|switch yourself off|turn (?:off )?your (?:mic|microphone)(?: off)?|turn off your (?:mic|microphone))(?:[\s,]+(?:please|now|for now|for a (?:bit|while|minute)|tact))*[\s.!?]*)$/i;
+const UNMUTE_RE = /^(?:(?:(?:hey|ok|okay)[\s,]+)?tact[\s,.!]*)?(?:unmute|wake up|start listening|listen)(?:[\s,]+(?:please|now|tact))*[\s.!]*$/i;
 const waiting = () => !!(confirmResolve || countdownState || sendState);
 // ---- Your own "Hey Tact": the recogniser hears the short name differently for each voice ("Hey,
 // Doug." for the owner). "Learn my voice": you say "Hey Tact" five times, and what this Mac heard
@@ -5396,6 +5399,10 @@ helper.on("stt_utterance", ({ text }) => {
   const dw = w || lw != null ? null : text.replace(LEADING_SOUNDS, "").trim().match(DIRECT_RE);
   const late = w || lw != null || dw || awake() ? null : lateWake(text); // (awake: the whole sentence is the task, as before)
   if (w || lw != null || dw || late != null) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw ?? late; wakeUp(!!rest); text = rest; if (!text) return; }
+  // "Tact, go to sleep" / "Hey Tact, wake up": the voice commands after the name, too.
+  const rest0 = text.replace(LEADING_FILLERS, "").trim();
+  if (MUTE_RE.test(rest0) && !waiting()) { goQuiet("you said mute"); return; }
+  if (UNMUTE_RE.test(rest0) && !waiting()) { wakeUp(); return; }
   else if (!awake() && /^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) ui.log(`heard "${bare.split(/\s+/).slice(0, 2).join(" ")}" while waiting: not the wake phrase`);
   if (voiceAnswer(text)) { if (WAKE()) awakeUntil = Date.now() + AWAKE_MS; return; }
   const stoppedSoon = Date.now() - stopHeardAt < 8000; // (the sentence's start already stopped the task: stopHeard)
