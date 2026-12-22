@@ -10,8 +10,8 @@ const wakeRest = (m) => (m.slice(1).find((x) => x != null) ?? "").trim();
 // "Uh, mute." is "mute": sounds and little words at the start are dropped before the voice commands are matched.
 const LEADING_FILLERS = /^(?:(?:uh+|um+|er+|erm|hmm+|so|oh|well|and|yeah|ok|okay|alright|now|just)[\s,.!…]+)+/i;
 const LEADING_SOUNDS = /^(?:(?:uh+|um+|er+|erm|hmm+|oh|so|well|and)[\s,.!…]+)+/i; // (keeps "okay", which can start "Okay Tact")
-const MUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*$/i;
-const UNMUTE_RE = /^(?:(?:hey|ok|okay)[\s,]+tact[\s,.!]*)?(?:unmute|wake up|start listening|listen)(?:[\s,]+(?:please|now|tact))*[\s.!]*$/i;
+const MUTE_RE = /^(?:(?:(?:hey|ok|okay)[\s,]+)?tact[\s,.!]*)?(?:please\s+)?(?:mute|mute yourself|unmute me|be quiet|quiet|hush|shh+|go to sleep|sleep|stop listening|pause listening|that'?s all|that is all|bye tact|goodbye tact)(?:[\s,]+(?:please|now|for now|tact))*[\s.!]*$/i;
+const UNMUTE_RE = /^(?:(?:(?:hey|ok|okay)[\s,]+)?tact[\s,.!]*)?(?:unmute|wake up|start listening|listen)(?:[\s,]+(?:please|now|tact))*[\s.!]*$/i;
 let bad = 0; const c = (x, want, rest) => { const bare = x.replace(LEADING_FILLERS, "").trim(); const m = x.replace(LEADING_SOUNDS, "").trim().match(WAKE_RE); const ok = want === "mute" ? MUTE_RE.test(bare) : want ? !!m && wakeRest(m) === rest : !m; if (!ok) bad++; console.log(ok ? "ok  " : "FAIL", JSON.stringify(x), "->", want === "mute" ? MUTE_RE.test(bare) : m ? JSON.stringify(wakeRest(m)) : "no wake"); };
 c("Hey Tact.", true, ""); c("Hey, Duck.", true, ""); c("Hey, that.", true, ""); c("Hey Tact, open Safari.", true, "open Safari."); c("Hey duck open the notes app", true, "open the notes app");
 c("Okay Tact scroll down", true, "scroll down"); c("Uh, hey Tact.", true, "");
@@ -36,6 +36,9 @@ function lateWake(text) {
   const t = String(text ?? "").trim();
   const tails = [t.replace(LEADING_FILLERS, "")];
   for (const m of t.matchAll(/[.!?;]+\s+/g)) tails.push(t.slice(m.index + m[0].length));
+  // "… and then hey Tact, open Notes": the wake phrase in the middle of other talk (a video playing, someone
+  // in the room) with no sentence end before it. Only "hey/okay" with the name's own spellings.
+  for (const m of t.matchAll(/(?<=[\s,])(?:hey|hi|hello|okay|ok)[\s,.!]+(?:tact|takt|tackt)\b/gi)) tails.push(t.slice(m.index));
   for (const x of tails) for (const y of [x.replace(LEADING_SOUNDS, "").trim(), x.replace(LEADING_FILLERS, "").trim()]) {
     if (!y) continue;
     const m = y.match(WAKE_LATE_RE); if (m) return m[1].trim();
@@ -46,6 +49,14 @@ function lateWake(text) {
 const L = (x, rest) => { const w = x.replace(LEADING_SOUNDS, "").trim().match(WAKE_RE), got = w ? null : lateWake(x); if (got !== rest) { bad++; console.log("FAIL late wake:", JSON.stringify(x), "->", JSON.stringify(got)); } };
 L("That was funny. Hey Tact, open Safari.", "open Safari."); L("Sorry. Hey Tact, open Safari.", "open Safari."); L("Okay so hey Tact open Safari", "open Safari");
 L("Wow! Okay Takt, the blue one.", "the blue one."); L("Right; hey tact.", "");
+// The wake phrase in the middle of other talk, with no sentence end before it (a video playing in the room).
+L("and the markets fell again today okay so hey tact open notes", "open notes"); L("they talked for an hour, hey Tact, scroll down", "scroll down");
+L("he waved and said hey there to the class", null); L("the tact app is a good name", null);
+// "Tact, go to sleep" and "Tact, wake up": the name alone in front of the voice commands (22 Dec).
+for (const [x, want] of [["Tact go to sleep.", "mute"], ["Tact, go to sleep", "mute"], ["Hey Tact, go to sleep.", "mute"], ["Tact, wake up.", "unmute"], ["Tact wake up", "unmute"], ["Hey Tact, wake up.", "unmute"], ["Okay Tact, listen.", "unmute"], ["Tact is asleep", null]]) {
+  const bare = x.replace(LEADING_FILLERS, "").trim(), got = MUTE_RE.test(bare) ? "mute" : UNMUTE_RE.test(bare) ? "unmute" : null;
+  if (got !== want) { bad++; console.log("FAIL", JSON.stringify(x), "->", got); } else console.log("ok  ", JSON.stringify(x), "->", got);
+}
 L("That was funny. Hey duck, open Safari.", null); L("Okay so a dog ran across the road", null); L("I said open Safari. Then close it.", null); L("Hey there, Tact is a good name.", null);
 // "Stop" as the whole thing; while a task runs, the strong words stop it as soon as they are heard.
 const STOP_LEAD = "(?:(?:okay|ok|no|nope|please|uh+|um+|er+|erm|hmm+|oh|so|well|and|yeah|alright|hey|tact|now|just)[\\s,.!…]+)*(?:please\\s+)?";
