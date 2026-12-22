@@ -4737,7 +4737,8 @@ const DIRECT_RE = new RegExp(`^(?:tact|takt|tackt)(?:\\s*,\\s*|\\s+(?=(?:${REQUE
 const LEADING_SOUNDS = /^(?:(?:uh+|um+|er+|erm|hmm+|oh|so|well|and)[\s,.!…]+)+/i; // (keeps "okay", which can start "Okay Tact")
 // "Sorry. Hey Tact, open Safari.", "Okay so hey Tact open Safari": the wake phrase after a sentence
 // that came before it, or after "okay so". There only the name's own spellings (or a wake this Mac
-// learned) count, so the sound-alikes stay strict. What came before it is dropped, as ever.
+// learned) count, so the sound-alikes stay strict. What came before it is dropped, as ever (only
+// while waiting for "Hey Tact": awake, the whole sentence goes on as before).
 const WAKE_LATE_RE = /^(?:(?:hey|hi|hello|okay|ok|yo|oi|a)[\s,.!]+)(?:tact|takt|tackt)\b[\s,.!?…:;-]*(.*)$/i;
 function lateWake(text) {
   const t = String(text ?? "").trim();
@@ -4866,14 +4867,21 @@ function partialAnswer(text) {
   voiceAnswer(text);
 }
 // While a task runs, "stop" (or "okay, stop", "cancel") stops it as soon as it is heard, without
-// waiting for the end of the sentence. Once: the sentence's end then only clears what was heard.
-let stopHeardAt = 0;
+// waiting for the end of the sentence: 0.4 s after the words heard so far are a stop, unless more
+// words come ("stop the music" mid-task is a correction). Once: the sentence's end then only clears
+// what was heard.
+let stopHeardAt = 0, stopSoon = null;
 function stopHeard(text) {
+  clearTimeout(stopSoon); stopSoon = null;
   if (!agent.running || echoesLastReply(text)) return false;
   const t = String(text ?? "").replace(LEADING_SOUNDS, "").trim(), w = t.match(WAKE_RE);
   if (!isStop(w ? wakeRest(w) : t, true)) return false;
-  clearTimeout(heardTimer); heardTimer = null; heardBuf = ""; $("cmd").value = ""; spec?.ctrl.abort(); spec = null;
-  stopHeardAt = Date.now(); agent.stop("Stopped: you said stop.");
+  stopSoon = setTimeout(() => {
+    stopSoon = null;
+    if (!agent.running) return;
+    clearTimeout(heardTimer); heardTimer = null; heardBuf = ""; $("cmd").value = ""; spec?.ctrl.abort(); spec = null;
+    stopHeardAt = Date.now(); agent.stop("Stopped: you said stop.");
+  }, 400);
   return true;
 }
 helper.on("stt_partial", ({ text }) => {
@@ -4981,6 +4989,7 @@ helper.on("stt_utterance", ({ text }) => {
   text = (text || "").trim().replace(/^[,.…\s]+/, "");
   if (!text || !listening) return; // (a sentence finished just as the microphone was closed)
   if (wakeTraining) { wakeSample(text); return; }
+  clearTimeout(stopSoon); stopSoon = null; // (the whole sentence decides now)
   // The end of a sentence whose "do it" / "cancel" already answered (partialAnswer): not a task.
   if (partialAnswered) { partialAnswered = false; if (Date.now() - partialAnsweredAt < 8000) { ui.log(`(already answered: ${text})`); return; } }
   // "Mute" first: it works awake or not, and is never a task.
@@ -4990,12 +4999,12 @@ helper.on("stt_utterance", ({ text }) => {
   const w = text.replace(LEADING_SOUNDS, "").trim().match(WAKE_RE);
   const lw = w ? null : learnedWake(text);
   const dw = w || lw != null ? null : text.replace(LEADING_SOUNDS, "").trim().match(DIRECT_RE);
-  const late = w || lw != null || dw ? null : lateWake(text);
+  const late = w || lw != null || dw || awake() ? null : lateWake(text); // (awake: the whole sentence is the task, as before)
   if (w || lw != null || dw || late != null) { const rest = w ? wakeRest(w) : dw ? dw[1].trim() : lw ?? late; wakeUp(!!rest); text = rest; if (!text) return; }
   else if (!awake() && /^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) ui.log(`heard "${bare.split(/\s+/).slice(0, 2).join(" ")}" while waiting: not the wake phrase`);
   if (voiceAnswer(text)) { if (WAKE()) awakeUntil = Date.now() + AWAKE_MS; return; }
   if (isStop(text)) { // (the sentence's start may already have stopped the task: stopHeard)
-    clearTimeout(heardTimer); heardBuf = ""; $("cmd").value = "";
+    clearTimeout(stopSoon); stopSoon = null; clearTimeout(heardTimer); heardBuf = ""; $("cmd").value = "";
     if (agent.running || Date.now() - stopHeardAt > 8000) agent.stop("Stopped: you said stop.");
     stopHeardAt = 0; return;
   }
