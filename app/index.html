@@ -530,12 +530,15 @@ class Helper {
     return p;
   }
   on(event, f) { if (!this.listeners.has(event)) this.listeners.set(event, []); this.listeners.get(event).push(f); }
-  once(event, timeoutMs) {
+  // (signal: an abort ends the wait at once, as the timeout would)
+  once(event, timeoutMs, signal = null) {
     return new Promise((resolve) => {
       const t = setTimeout(() => { off(); resolve(null); }, timeoutMs);
       const f = (d) => { clearTimeout(t); off(); resolve(d ?? {}); };
-      const off = () => { const l = this.listeners.get(event) || []; const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); };
+      const quit = () => { clearTimeout(t); off(); resolve(null); };
+      const off = () => { const l = this.listeners.get(event) || []; const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); signal?.removeEventListener("abort", quit); };
       this.on(event, f);
+      if (signal?.aborted) quit(); else signal?.addEventListener("abort", quit, { once: true });
     });
   }
 }
@@ -3216,6 +3219,43 @@ function describeStep(a, obs) {
   return `${verb} ${what}`.trim();
 }
 
+// ------------------------------------------------------------------ talking over a task
+// What Skydive does (22 Dec): talk over it while it works and its hands stop at once, then it does what
+// you said instead. Here, before: the old plan's steps went on until the whole sentence had been heard
+// and waited out (with the stand-ins, "no, use the other one" let 10 old steps run, and the corrected
+// step came 1.9 s after the last word). Now real words heard while a task runs (not a filler, not "stop",
+// which stops it, not Tact's own voice, not "after that, …", which lines a task up behind it) hold the
+// hands: the step in flight finishes, the plan keeps coming, but no new step starts, nothing asks first.
+//  * A correction (agent.correct) drops what is left of the old plan and plans again with the words.
+//  * Anything else (a filler, an echo, the same task again, "after that, …") lets go: it carries on.
+//  * The hold lets go by itself after 10 s; time held doesn't count toward a step's or a wait's time.
+// While held the helper ends the sentence after 0.45 s of quiet (on the Mac helper, with fast voice on).
+const HOLD_MAX_MS = 10000;
+let talkHold = null;  // { since, cap }: the hands are held (see holdHands)
+let heldTotal = 0;    // ms held so far, in all (handsClock)
+// A clock that stands still while the hands are held: deadlines of waits and checks use it.
+const handsClock = () => now() - heldTotal - (talkHold ? now() - talkHold.since : 0);
+function holdHands() {
+  if (talkHold || !agent.running && !(heardFast && now() < heardFast.until + NOISE_WAIT_MS)) return;
+  talkHold = { since: now(), cap: setTimeout(() => releaseHands("10 s passed"), HOLD_MAX_MS) };
+  setEndpoint(FAST_ENDPOINT_MS);
+  ui.status("Listening…"); pushPill();
+}
+function releaseHands(why = "") {
+  if (!talkHold) return;
+  clearTimeout(talkHold.cap);
+  const ms = now() - talkHold.since;
+  heldTotal += ms; talkHold = null;
+  setEndpoint(ENDPOINT_MS);
+  logAction({ hands: "let go", ms: Math.round(ms), why });
+  pushPill();
+}
+// Steps that only look (they wait for the end of an early-taken sentence no more than harmless ones do).
+const LOOKS_ONLY = new Set(["wait_for", "zoom", "screenshot", "recall"]);
+const HELD_RESULT = { results: [{ ok: false, said: true, error: "Not done: the user spoke over it. Plan again with what they said." }] };
+// For the next plan: what a quick command or a remembered task got done before the user spoke over it.
+const saidOver = (what, did) => `- ${what} was cut short because the user spoke. ${did.length ? `Already done (don't repeat): ${did.map((d) => maskSecrets(d)).join("; ")}.` : "Nothing of it was done yet."} Plan the rest from the screen as it is now, with what they said.`;
+
 // ------------------------------------------------------------------ agent
 class StopTask extends Error {}
 
@@ -3224,8 +3264,12 @@ const agent = {
 
   // Something the user said while a task runs: fold it in and replan right away. The action in
   // flight finishes; nothing after it from the old plan runs.
+  // (Every way out of here lets go of hands held while the user talked: see holdHands.)
   correct(text) {
-    if (!this.running) return this.run(text);
+    if (!this.running) { releaseHands("not running"); return this.run(text); }
+    try { this.correctInner(text); } finally { releaseHands(this.inbox.length ? "you corrected it" : "carry on"); }
+  },
+  correctInner(text) {
     if (SECRET_RE.test(text)) { ui.log("(something that looked like a key was said mid-task; not kept)"); return; }
     const q = !this.fromAgent && (text.trim().match(QUEUE_RE) ?? text.trim().match(QUEUE_THEN));
     if (q) { enqueue(q[1].trim()); return; }
@@ -3236,13 +3280,20 @@ const agent = {
     this.planCtrl?.abort();
   },
 
-  // Replays a remembered task. Returns true when every step and check went through.
-  async replay(macro, m) {
+  // Replays a remembered task. Returns true when every step and check went through, "said" when the
+  // user spoke over it (a correction is in the inbox: plan from here with it; it says nothing about
+  // whether the remembered task fits), false when it didn't fit. `did` gets a line per step done.
+  async replay(macro, m, did = []) {
+    const no = () => (this.inbox.length || this.planCtrl?.signal.aborted ? "said" : false);
     for (const st of macro.steps) {
       if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
+      if (this.inbox.length) return "said";
       let a = { ...st.do };
-      if (a.action === "wait_for") { if (!(await this.waitFor(a, { expectFront: !!m.prevAct && opensSomething(m.prevAct), opened: m.openedApp })).ok) return false; continue; }
-      if (a.action === "appearance") { if (!setLook(lookOf(a))) return false; m.steps++; continue; }
+      if (a.action === "wait_for") {
+        if (!(await this.waitFor(a, { expectFront: !!m.prevAct && opensSomething(m.prevAct), opened: m.openedApp })).ok) return no();
+        did.push(`wait_for ${JSON.stringify(a.text ?? a.gone ?? "")}`); continue;
+      }
+      if (a.action === "appearance") { if (!setLook(lookOf(a))) return false; m.steps++; did.push("appearance"); continue; }
       if (a.action === "quiet") { goQuiet("you asked me to be quiet"); m.steps++; continue; }
       if (a.action === "files") return false; // never remembered, never replayed
       if (a.action === "open_app" && macro.shown) { const o = await observe({ image: false }); if (o.app?.name === a.name) continue; }
@@ -3256,7 +3307,7 @@ const agent = {
       }
       if (a.find != null) {
         const f = await this.resolveFind(a, null);
-        if (f.error) return false;
+        if (f.error || f.interrupted) return no();
         a = f.a;
       } else if (st.el) {
         const o = await observe({ image: false });
@@ -3265,22 +3316,24 @@ const agent = {
         a.element = hit.id;
       }
       const before = lastObs?.app?.name ?? "", prev = m.prevAct, el = a.element ? lastObs?.elements.find((e) => e.id === a.element) : null;
+      const line = maskSecrets(describeStep(a, lastObs)); // (screen words: they go to the next plan)
       const r = await this.runAction(a, lastObs, macro.shown || macro.adapted || st.unjudged ? "shown" : "none", m);
-      if (!r.results?.[0]?.ok) return false;
+      if (!r.results?.[0]?.ok) return r.results?.[0]?.said ? "said" : no();
+      did.push(line);
       const front = frontWatch(before, opensSomething(a, el, before) || (!!prev && opensSomething(prev, null, before)), m.openedApp);
-      if (st.check && !(await this.waitCheck(st.check, a, front))) return false;
+      if (st.check && !(await this.waitCheck(st.check, a, front))) return no();
     }
-    return true;
+    return this.inbox.length ? "said" : true;
   },
 
   // Polls the accessibility text until `check` shows (pages load over time).
   async waitCheck(check, a, front = null) {
     const loads = isLoad(a, lastObs?.app?.name);
-    const deadline = now() + (loads ? 8000 : 2500);
+    const deadline = handsClock() + (loads ? 8000 : 2500); // (time the hands were held doesn't count)
     let o = await checkLook(check, lastObs);
-    while (!checkPasses(check, o) && now() < deadline && !this.ctrl.signal.aborted) {
+    while (!checkPasses(check, o) && handsClock() < deadline && !this.ctrl.signal.aborted && !this.planCtrl?.signal.aborted) {
       if (front?.(o)) return false; // another app took the front: don't wait out the clock
-      await helper.once("screen_settled", 400);
+      await helper.once("screen_settled", 400, this.planCtrl?.signal);
       o = await checkLook(check, o);
     }
     return checkPasses(check, o);
@@ -3292,7 +3345,7 @@ const agent = {
     const spec = findSpec(a.find);
     if (!spec) return { error: 'find needs a name, e.g. "find":"Save"', obs: lastObs };
     const limit = Math.min(Math.max(Number(a.timeout) || (loads ? 8 : 3), 0.3), 30) * 1000;
-    const t0 = now(), deadline = t0 + limit;
+    const t0 = handsClock(), deadline = t0 + limit; // (time the hands were held doesn't count)
     // No timeout asked for and nothing loading: when the screen has changed from the one the plan
     // was made on and then stood still, the name simply isn't there (the plan guessed it wrong).
     // Say so at once, with what is there, instead of waiting out the clock.
@@ -3307,14 +3360,16 @@ const agent = {
       if (hit.el) return { a: { ...rest, element: hit.el.id, target_label: hit.el.label || spec.shown }, obs: o, el: hit.el };
       if (hit.seen) { pixelsMatter = true; return { a: { ...rest, element: hit.seen.id, target_label: hit.seen.text }, obs: o }; }
       if (hit.ambiguous) return { error: `${hit.ambiguous} things are named "${spec.shown}": use an element id, or "find":{"label":…,"nth":n}`, obs: o };
-      if (now() >= deadline || this.ctrl.signal.aborted) return { error: `nothing named "${spec.shown}" showed up within ${Math.round(limit / 100) / 10} s`, obs: o };
+      // The user spoke over the task: the new plan decides (not a "nothing named …").
+      if (this.planCtrl?.signal.aborted && !this.ctrl.signal.aborted) return { interrupted: true, obs: o };
+      if (handsClock() >= deadline || this.ctrl.signal.aborted) return { error: `nothing named "${spec.shown}" showed up within ${Math.round(limit / 100) / 10} s`, obs: o };
       if (o.elements_hash !== lastHash) { lastHash = o.elements_hash; stillSince = now(); }
-      if (quick && tries >= 2 && o.elements_hash !== baseObs.elements_hash && now() - stillSince >= 500 && now() - t0 >= 800) {
+      if (quick && tries >= 2 && o.elements_hash !== baseObs.elements_hash && now() - stillSince >= 500 && handsClock() - t0 >= 800 && !talkHold) {
         const there = o.elements.filter((e) => !e.disabled && e.label && (fieldyAction(a.action) ? FIELD_ROLES : PRESS_ROLES).has(e.role) && !baseObs.elements.some((b) => b.role === e.role && b.label === e.label))
           .slice(0, 8).map((e) => `"${maskSecrets(e.label).slice(0, 40)}"`).join(", "); // (goes to the model in "So far")
         return { error: `nothing named "${spec.shown}" is on the new screen${there ? `; new there: ${there}` : ""}`, obs: o };
       }
-      await helper.once("screen_settled", 250);
+      await helper.once("screen_settled", 250, this.planCtrl?.signal);
     }
   },
 
@@ -3325,24 +3380,25 @@ const agent = {
   async waitFor(a, { expectFront = false, opened = "" } = {}) {
     const want = a.text ?? a.check ?? null, gone = a.gone ?? null;
     if (!want && !gone) return { ok: false, error: 'wait_for needs "text" or "gone"' };
-    const limit = Math.min(Math.max(Number(a.timeout) || 15, 0.5), 900) * 1000, t0 = now();
+    const limit = Math.min(Math.max(Number(a.timeout) || 15, 0.5), 900) * 1000, t0 = handsClock(); // (time the hands were held doesn't count)
     const ok = (o) => (!want || checkPasses(want, o)) && (!gone || !checkPasses(gone, o));
     ui.status(want ? `Waiting for "${String(want).slice(0, 40)}"…` : `Waiting for "${String(gone).slice(0, 40)}" to go…`);
     let o = await checkLook(want, lastObs);
     const base = o;
     let seen = "", since = 0;
-    while (!ok(o) && now() - t0 < limit && !this.ctrl.signal.aborted && !this.planCtrl?.signal.aborted) {
-      await helper.once("screen_settled", now() - t0 > 20000 ? 2000 : 600);
+    while (!ok(o) && handsClock() - t0 < limit && !this.ctrl.signal.aborted && !this.planCtrl?.signal.aborted) {
+      await helper.once("screen_settled", handsClock() - t0 > 20000 ? 2000 : 600, this.planCtrl?.signal);
       o = await checkLook(want, o);
       if (ok(o)) break;
       const what = waitSurprise(base, o, { expectFront, opened });
       if (what !== seen) { seen = what; since = now(); continue; }
       if (what && now() - since >= WAIT_SURPRISE_MS) {
-        const secs = Math.round((now() - t0) / 100) / 10;
+        const secs = Math.round((handsClock() - t0) / 100) / 10;
         return { ok: false, secs, changed: true, error: `stopped waiting for ${want ? `"${String(want).slice(0, 60)}"` : `"${String(gone).slice(0, 60)}" to go`} after ${secs} s: ${what}` };
       }
     }
-    const secs = Math.round((now() - t0) / 100) / 10;
+    const secs = Math.round((handsClock() - t0) / 100) / 10;
+    if (!ok(o) && this.planCtrl?.signal.aborted && !this.ctrl.signal.aborted) return { ok: false, secs, interrupted: true }; // the user spoke: not a timeout
     return ok(o) ? { ok: true, secs } : { ok: false, secs, error: `${want ? `"${want}" did not show` : `"${gone}" did not go away`} within ${Math.round(limit / 1000)} s` };
   },
 
@@ -3438,23 +3494,30 @@ const agent = {
     }
     return r;
   },
-  // After a sentence taken early (heardFast), a step that isn't harmless waits until the old waits would
-  // have ended. If the user went on talking, it isn't done: the plan is made again with their words.
-  async heardHold(a) {
-    const h = heardFast;
-    while ((now() < h.until || (h.noiseAt && now() < h.noiseAt + NOISE_WAIT_MS)) && !h.resumed && !this.ctrl.signal.aborted) await sleep(40);
-    if (!h.resumed) { if (heardFast === h) heardFast = null; return null; }
+  // Before a step: wait while the hands are held (see holdHands), and, right after a sentence taken early
+  // (heardFast), a step that isn't harmless waits until the old waits would have ended (a sound with no
+  // words holds it a moment longer). Returns true when the user spoke over the task meanwhile (a
+  // correction): the step is not done, and the next plan, made with their words, decides.
+  async waitHands(a, signal = this.planCtrl?.signal) {
+    const h = heardFast, said = () => !!this.inbox.length || !!signal?.aborted;
+    if (h && a && !harmlessStep(a) && !LOOKS_ONLY.has(a.action)) {
+      while ((now() < h.until || (h.noiseAt && now() < h.noiseAt + NOISE_WAIT_MS)) && !talkHold && !this.ctrl.signal.aborted) await sleep(20);
+      if (heardFast === h && !talkHold) heardFast = null;
+    }
+    if (!talkHold) return said();
     const t0 = now();
-    while (!this.inbox.length && now() - t0 < 5000 && !this.ctrl.signal.aborted) await sleep(40);
+    while (talkHold && !this.ctrl.signal.aborted && !said()) await sleep(15);
     if (heardFast === h) heardFast = null;
-    if (!this.inbox.length) return null;
-    await logAction({ held: a.action, why: "you went on talking" });
-    return { results: [{ ok: false, error: "Not done: the user went on talking. Plan again with what they added." }] };
+    if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
+    await logAction({ held: a?.action ?? "step", ms: Math.round(now() - t0), why: said() ? "you corrected it" : "carried on" });
+    return said();
   },
   async runAction(a, planObs, planRisk, m) {
     if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
     if (this.guiding) throw new StopTask("Guide mode never clicks or types.");
     noteTyped(typedValueOf(a)); // before anything is logged: an ask or a refusal can quote it
+    // The user is talking over the task: nothing acts (nor asks) until it's clear what they want.
+    if (await this.waitHands(a)) return HELD_RESULT;
     const refused = stepRefusal(a, planObs, m?.openedApp);
     if (refused) { await logAction({ refused, action: a.action }); throw new StopTask(refused); }
     // Its control is gone from the screen there is now, or can't be told apart: planned again, not
@@ -3465,7 +3528,6 @@ const agent = {
     };
     const staleWhy = staleTarget(a, planObs);
     if (staleWhy) return stale(staleWhy);
-    if (heardFast && !harmlessStep(a)) { const held = await this.heardHold(a); if (held) return held; }
     let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task, { opened: m?.openedApp, prev: m?.prevAct }); // after a file was read, naming a site no longer waives the ask
     // Undoing a task the user just approved undoing: the app's own undo key is covered by that OK.
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
@@ -3512,6 +3574,7 @@ const agent = {
     const box = ["stroke", "left_click_drag"].includes(a.action) ? actionBox(bound) : null;
     const sigArgs = box ? { rect: box, ...(target ? { target_pid: target.pid } : {}) } : null;
     const sig0 = box ? (await helper.call("region_sig", sigArgs).catch(() => null))?.sig : null;
+    if (!risk && talkHold && await this.waitHands(null)) return HELD_RESULT; // (they started talking just now)
     const t0 = now();
     const r = await helper.call("act", { actions: [bound], settle_ms: FAST() ? 40 : 120, background: !!prefs.background && !target, fast: FAST() && !prefs.background,
       ...(target ? { target_pid: target.pid } : {}) });
@@ -3672,6 +3735,7 @@ const agent = {
     if (this.running) return;
     const forceAct = !!this.forceAct; this.forceAct = false;
     this.running = true; this.ctrl = new AbortController(); this.task = task; this.inbox = []; this.stopReason = null;
+    this.planCtrl = new AbortController(); // (what a correction aborts before the first plan: a tactic, a replay, the lead step)
     pixelsMatter = false; readStats.ms = 0; readStats.n = 0; claudeLooks = 0;
     this.spec = spec;
     const m = { speculative: false, start: now(), plans: 0, modelMs: 0, actMs: 0, steps: 0, images: 0, firstActionAt: null, tactic: false };
@@ -3706,18 +3770,25 @@ const agent = {
       // (not when the words are the name of something the user showed: that wins)
       const isShown = !!(macros[macroKey(task)]?.shown || macros[shownName(task)]?.shown);
       const tac = isShown ? null : tactic(task, obs);
+      let interrupted = false; // the user spoke over a quick command or a remembered task: plan the rest, don't run more from memory
       if (tac) {
         m.tactic = true;
         let ok = true;
+        const did = [];
         for (const a of tac.actions) {
+          if (this.inbox.length) { ok = false; break; }
           const r = await this.runAction(a, obs, "none", m);
+          if (r.results?.[0]?.said) { ok = false; break; }
           if (!r.results?.[0]?.ok) { ok = false; history.push(`- quick command ${a.action} ${a.name ?? ""} failed: ${r.results?.[0]?.error}`); break; }
+          did.push(describeStep(a, obs));
         }
+        // The user spoke over it: plan from here with their words (the loop below reads the inbox).
+        if (this.inbox.length) { ok = false; interrupted = true; history.push(saidOver("the quick command", did)); }
         if (ok) {
           say = tac.say || "Done.";
           lastTactic = tac.actions.every(REPEATABLE) ? { at: Date.now(), app: obs.app?.name, actions: tac.actions, scroll: tac.actions.find((a) => a.action === "scroll") ?? lastTactic?.scroll ?? null } : null;
         }
-        else { m.tactic = false; ui.log("quick command failed; planning instead"); obs = await observe({ image: false }); }
+        else { m.tactic = false; if (!interrupted) ui.log("quick command failed; planning instead"); obs = await observe({ image: false }); }
       }
 
       // Remembered task: the same words from the same app ran cleanly before, so replay its steps
@@ -3756,9 +3827,11 @@ const agent = {
       if (macro && (!macro.app || macro.app === startApp)) {
         m.macro = true; m.shown = !!macro.shown; m.adapted = !!recalled.adapted;
         ui.status(macro.shown ? "Doing it the way you showed me…" : "Doing it the way I did last time…");
-        const done = await this.replay(macro, m).catch((e) => { if (e instanceof StopTask) throw e; return false; });
+        const did = [];
+        const done = await this.replay(macro, m, did).catch((e) => { if (e instanceof StopTask) throw e; return false; });
         const orig = macros[recalled.key];
-        if (done) { say = macro.say || "Done."; if (orig) { orig.uses = (orig.uses ?? 0) + 1; orig.stale = 0; } saveMacros(); }
+        if (done === "said") { interrupted = true; m.macro = false; history.push(saidOver("the remembered task", did)); }
+        else if (done) { say = macro.say || "Done."; if (orig) { orig.uses = (orig.uses ?? 0) + 1; orig.stale = 0; } saveMacros(); }
         else { if (orig && !recalled.adapted) { orig.stale = (orig.stale ?? 0) + 1; if (orig.stale >= 2 && !orig.shown) delete macros[recalled.key]; } saveMacros();
           ui.log("replay didn't match the screen; planning instead"); history.push("- A remembered shortcut didn't fit the screen; plan from here."); m.macro = false; }
         obs = await observe({ image: false });
@@ -3767,7 +3840,7 @@ const agent = {
       // Pieces: a leading part of the request that ran cleanly before ("open the ETH chart, then …")
       // replays from memory with no model, one after another; the model plans only what is left.
       // When every part was remembered, the whole request ran with no model, and is remembered whole.
-      if (!say && !m.macro && !m.tactic && !selfTest.running) {
+      if (!say && !m.macro && !m.tactic && !interrupted && !selfTest.running) {
         let parts = splitPieces(task);
         const piecesSaid = [];
         while (parts.length > (m.pieces ? 0 : 1)) {
@@ -3779,7 +3852,9 @@ const agent = {
           }
           if (!hit) break;
           ui.status(`From memory: ${hit.piece.slice(0, 60)}…`);
-          const ok = await this.replay(hit.rec.macro, m).catch((e) => { if (e instanceof StopTask) throw e; return false; });
+          const did = [];
+          const ok = await this.replay(hit.rec.macro, m, did).catch((e) => { if (e instanceof StopTask) throw e; return false; });
+          if (ok === "said") { interrupted = true; history.push(saidOver(`the remembered part "${hit.piece}"`, did)); obs = await observe({ image: false }); break; }
           if (!ok) { history.push(`- A remembered part ("${hit.piece}") didn't fit the screen; plan it from here.`); obs = await observe({ image: false }); break; }
           trace.push(...hit.rec.macro.steps.map((st) => ({ ...st })));
           history.push(`- "${hit.piece}" done from memory, no model (don't repeat it)`);
@@ -3803,7 +3878,7 @@ const agent = {
 
       // Lead step: "open Safari and …" / "go to apple.com and …" — the first clause needs no model,
       // so it runs now (~0.3 s) and Claude plans the rest from the screen it leads to.
-      const lead = !say && !m.macro && !m.pieces && leadAction(task);
+      const lead = !say && !m.macro && !m.pieces && !interrupted && leadAction(task);
       if (lead) {
         const r = await this.runAction(lead.action, obs, "none", m);
         if (r.results?.[0]?.ok) {
@@ -3915,13 +3990,14 @@ const agent = {
         let pendingCheck = null;
         const settleCheck = async () => {
           const pc = pendingCheck; pendingCheck = null;
-          const deadline = now() + 2500;
+          const deadline = handsClock() + 2500; // (time the hands were held doesn't count)
           let o = await checkLook(pc.check, planObs), switched = "";
-          while (!checkPasses(pc.check, o) && now() < deadline && !this.ctrl.signal.aborted && !(switched = pc.front(o))) {
-            await helper.once("screen_settled", 300);
+          while (!checkPasses(pc.check, o) && handsClock() < deadline && !this.ctrl.signal.aborted && !planSignal.aborted && !(switched = pc.front(o))) {
+            await helper.once("screen_settled", 300, planSignal);
             o = await checkLook(pc.check, planObs);
           }
           if (checkPasses(pc.check, o)) return true;
+          if (planSignal.aborted) return false; // the user spoke: the new plan decides (not a "not found")
           checkMiss = { changed: !!switched || o.elements_hash !== planObs.elements_hash };
           failed = `after step ${pc.n} (${pc.a.action} ${pc.label || pc.a.text || ""}) expected "${pc.check}" but it is not on screen`;
           failSig = { a: pc.a, what: pc.label || pc.a.text || "", kind: `check ${pc.check}` };
@@ -3934,6 +4010,9 @@ const agent = {
           try { return await runStepInner(line); } finally { planSteps.done++; pushPill(); }
         };
         const runStepInner = async (line) => {
+          // The user is talking over the task: this step waits; if they correct it, it isn't done (silently:
+          // the next plan, made with their words, decides).
+          if (await this.waitHands(line.do, planSignal)) return;
           const n = ++stepNo;
           const a = line.do;
           if (a.action === "zoom") {
@@ -4006,7 +4085,9 @@ const agent = {
               failed = `step ${n} recall: ${rec ? "it doesn't fit this screen" : "nothing is remembered by those words"}`;
               history.push(`- recall ${JSON.stringify(a.task ?? "")} FAILED: ${rec ? "it doesn't fit the screen now; do it step by step" : "no remembered task by those exact words"}`); return;
             }
-            const ok = await this.replay(rec.macro, m).catch((e) => { if (e instanceof StopTask) throw e; return false; });
+            const did = [];
+            const ok = await this.replay(rec.macro, m, did).catch((e) => { if (e instanceof StopTask) throw e; return false; });
+            if (ok === "said") { history.push(saidOver(`recall ${JSON.stringify(a.task ?? "")}`, did)); return; }
             if (!ok) { failed = `step ${n} recall didn't finish`; history.push(`- recall ${JSON.stringify(a.task)} FAILED part way: look at the screen and go on step by step`); return; }
             const orig = macros[rec.key]; if (orig) { orig.uses = (orig.uses ?? 0) + 1; orig.stale = 0; saveMacros(); }
             trace.push(...rec.macro.steps.map((st) => ({ ...st }))); m.recalls = (m.recalls ?? 0) + 1;
@@ -4018,7 +4099,8 @@ const agent = {
             const t0 = now();
             const w = await this.waitFor(a, { expectFront: !!m.prevAct && opensSomething(m.prevAct, null, planObs.app?.name), opened: m.openedApp });
             m.actMs += now() - t0; m.waits = (m.waits ?? 0) + 1;
-            await logAction({ wait_for: a.text ?? a.gone, ok: w.ok, secs: w.secs, ...(w.changed ? { stopped_early: true } : {}) });
+            await logAction({ wait_for: a.text ?? a.gone, ok: w.ok, secs: w.secs, ...(w.changed ? { stopped_early: true } : {}), ...(w.interrupted ? { interrupted: true } : {}) });
+            if (w.interrupted) { history.push(`- wait_for ${JSON.stringify(a.text ?? a.gone)}: stopped after ${w.secs} s, because the user spoke`); return; }
             if (!w.ok) {
               failed = `step ${n} wait_for: ${w.error}`;
               // (a wait cut short by a dialog is its own kind of failure: it doesn't count as the same wait timing out)
@@ -4037,6 +4119,7 @@ const agent = {
             const t0 = now();
             const f = await this.resolveFind(a, planObs, { loads: prevLoad });
             m.actMs += now() - t0;
+            if (f.interrupted) return; // the user spoke: the new plan decides
             if (f.error) {
               failed = `step ${n} ${a.action}: ${f.error}`; history.push(`- ${a.action} find ${JSON.stringify(a.find)} FAILED: ${f.error}`);
               failSig = { a, what: findSpec(a.find)?.shown ?? "", kind: "find" };
@@ -4053,6 +4136,7 @@ const agent = {
           // step that opened nothing ends the wait early (see frontWatch).
           const appBefore = lastObs?.app?.name ?? "", prevAct = m.prevAct;
           const r = await this.runAction(act, stepObs, planRisk, m);
+          if (r.results?.[0]?.said) return; // held, then corrected: not done, and not a failure
           const actEl = act.element ? stepObs.elements.find((e) => e.id === act.element) : null;
           const front = frontWatch(appBefore, opensSomething(act, actEl, planObs.app?.name) || (!!prevAct && opensSomething(prevAct, null, planObs.app?.name)), m.openedApp);
           // (screen text, masked: it goes into "So far" and to stepWorked)
@@ -4083,11 +4167,15 @@ const agent = {
             // until the check passes, waking early on each screen_settled event. Navigation
             // (open_url, Return, open_app) gets longer than an in-page click.
             const loads = isLoad(a, planObs.app?.name);
-            const deadline = now() + (loads ? 8000 : 2500);
+            const deadline = handsClock() + (loads ? 8000 : 2500); // (time the hands were held doesn't count)
             let o = await checkLook(line.check, planObs), switched = "";
-            while (!checkPasses(line.check, o) && now() < deadline && !this.ctrl.signal.aborted && !(switched = front(o))) {
-              await helper.once("screen_settled", 400);
+            while (!checkPasses(line.check, o) && handsClock() < deadline && !this.ctrl.signal.aborted && !planSignal.aborted && !(switched = front(o))) {
+              await helper.once("screen_settled", 400, planSignal);
               o = await checkLook(line.check, planObs);
+            }
+            // The user spoke while it waited: the step was done; whether it worked, the new plan sees.
+            if (!checkPasses(line.check, o) && planSignal.aborted && !this.ctrl.signal.aborted) {
+              history.push(`- ${a.action} ${label ? JSON.stringify(label) : a.text ? JSON.stringify(a.text) : a.url ?? a.name ?? ""} done (its check wasn't seen yet when the user spoke)`); return;
             }
             {
               let worked = false;
@@ -4292,7 +4380,7 @@ const agent = {
       await helper.call("guard", { armed: false }).catch(() => {});
       await this.unpin();
       chromeOff();
-      this.running = false;
+      this.running = false; releaseHands("the task ended");
       setTimeout(drainQueue, 900);
       if (readStats.n) { m.readMs = Math.round(readStats.ms); m.reads = readStats.n; }
       const total = ((now() - m.start) / 1000).toFixed(1);
@@ -4499,7 +4587,7 @@ const agent = {
     finishCountdown(false);
     this.stopReason = reason || "Stopped.";
     ui.log(`stop: ${this.stopReason}`);
-    this.ctrl?.abort();
+    this.ctrl?.abort(); releaseHands("stopped");
     helper.call("abort").catch(() => {});
     chromeOff();
     if (reason) ui.status(reason);
@@ -5491,6 +5579,23 @@ function stopHeard(text) {
   }, 400);
   return true;
 }
+// Words heard so far that hold a running task's hands (holdHands): real words, said to Tact. Not a
+// filler alone ("um", "okay"), not Tact's own voice, not an answer to its question, and not "after that,
+// …" / "then …", which lines a task up behind this one (nor its first word alone, "after", "when").
+// "Stop" never gets here: it stops the task (stopHeard). A sound with no words never holds.
+const QUEUE_LEADS = ["after that", "after this", "afterwards", "then", "queue", "queue up", "add to the queue", "add to my queue", "add to queue",
+  ...["you're", "you are", "that's", "that is"].flatMap((w) => [`when ${w} done`, `when ${w} finished`])];
+function queueLead(t) {
+  const w = String(t).toLowerCase().replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ").trim().replace(/^and /, "");
+  return QUEUE_LEADS.some((l) => w === l || w.startsWith(`${l} `) || l.startsWith(`${w} `));
+}
+function talksOver(shown) {
+  const t = String(shown ?? "").replace(LEADING_SOUNDS, "").trim();
+  if (!t || t.split(/\s+/).every((x) => FILLER.test(x))) return false;
+  if (echoesLastReply(t) || (!aec && (sayProc || Date.now() - lastSpokenAt < 1500))) return false;
+  if (answersQuestion(t) || queueLead(t)) return false;
+  return true;
+}
 helper.on("stt_partial", ({ text }) => {
   if (!listening) return;
   if (wakeTraining) return;
@@ -5500,6 +5605,7 @@ helper.on("stt_partial", ({ text }) => {
   if (!awake() && !w && lw == null) return; // waiting for "Hey Tact": nothing is shown, planned or sent anywhere
   const shown = w ? wakeRest(w) : lw ?? text;
   $("cmd").value = shown;
+  if (talksOver(shown)) holdHands();
   heardSettle(shown);
   // The words as they are heard, on the button: off unless asked for ("show what you hear"). With them on,
   // a video playing nearby looked like live captions (18 Dec).
@@ -5600,6 +5706,8 @@ const CARRIES_ON = /\b(?:and|or|but|to|from|about|with|of|into|onto|my|the|a|an|
 function heardWait(text) {
   const t = String(text).trim();
   if (!ENDS_SENTENCE.test(t) && CARRIES_ON.test(t)) return 2200;
+  // Talking over a running task, hands held (holdHands): a finished-looking sentence goes at once.
+  if (agent.running && talkHold && FAST_VOICE()) return looksDone(t) ? FAST_PLANNED_WAIT_MS : 600;
   if (FAST_VOICE() && safeInstant(t)) return FAST_INSTANT_WAIT_MS;
   if (tactic(t, lastObs) || macros[macroKey(t)]) return 250;
   // The plan made while the user talked is for exactly these words: go (see "plan while you talk").
@@ -5641,7 +5749,7 @@ function safeInstant(text) {
   return !!tc && tc.actions.length > 0 && tc.actions.every((a) => harmlessStep(a) && !stepRisk(a, lastObs, "none", t));
 }
 let endpointNow = ENDPOINT_MS, settleTimer = null, earlySpecs = 0;
-let heardFast = null; // { until, resumed }: a sentence taken early; other steps wait until `until`
+let heardFast = null; // { until, noiseAt? }: a sentence taken early; other steps wait until `until` (agent.waitHands)
 function setEndpoint(ms) {
   if (ms === endpointNow || !FAST_VOICE()) return;
   endpointNow = ms;
@@ -5650,8 +5758,9 @@ function setEndpoint(ms) {
 // Called with each piece of live transcript (the words since the last finished sentence).
 function heardSettle(shown) {
   clearTimeout(settleTimer); settleTimer = null;
-  // Still talking after a sentence was taken: real words, not a sound or a filler ("um").
-  if (heardFast && now() < heardFast.until + NOISE_WAIT_MS && String(shown).split(/\s+/).some((x) => x && !FILLER.test(x))) heardFast.resumed = true;
+  // Talking over a running task: no early plan (see holdHands), and while the hands are held the
+  // sentence ends after the short pause, so the correction comes sooner.
+  if (agent.running || talkHold) { if (talkHold) setEndpoint(FAST_ENDPOINT_MS); return; }
   if (!FAST_VOICE()) return;
   const whole = `${heardBuf ? `${heardBuf} ` : ""}${shown}`.trim();
   if (!looksDone(whole)) { setEndpoint(ENDPOINT_MS); return; }
@@ -5671,7 +5780,9 @@ function heardSettle(shown) {
     if (spec && sameWords(spec.text, whole)) setEndpoint(FAST_ENDPOINT_MS);
   }, instant ? SETTLE_INSTANT_MS : SETTLE_PLAN_MS);
 }
-helper.on("stt_utterance", ({ text }) => {
+// (A sentence that doesn't go on to be taken, see scheduleHeard, lets go of hands held while it was said.)
+helper.on("stt_utterance", (d) => { try { heardSentence(d); } finally { if (!heardTimer) releaseHands("not a correction"); } });
+function heardSentence({ text }) {
   text = (text || "").trim().replace(/^[,.…\s]+/, "");
   if (!text || !listening) return; // (a sentence finished just as the microphone was closed)
   if (wakeTraining) { wakeSample(text); return; }
@@ -5707,7 +5818,7 @@ helper.on("stt_utterance", ({ text }) => {
   heardBuf = heardBuf ? `${heardBuf} ${text}` : text;
   $("cmd").value = heardBuf;
   scheduleHeard(heardWait(heardBuf));
-});
+}
 // A sound right after a sentence was taken (a cough, a knock, or the start of more words) holds a step that
 // isn't harmless a moment longer, until words show or NOISE_WAIT_MS passes; only words hold it for good.
 helper.on("stt_speech_start", () => { if (heardFast && now() < heardFast.until) heardFast.noiseAt = now(); if (heardTimer) scheduleHeard(1600); });
@@ -5757,11 +5868,16 @@ function scheduleHeard(ms) {
   clearTimeout(heardTimer);
   speculate(heardBuf.trim());
   const fast = FAST_VOICE() && ms <= FAST_PLANNED_WAIT_MS;
-  heardTimer = setTimeout(() => {
+  heardTimer = setTimeout(() => { try { heardTaken(fast); } finally { releaseHands("the sentence was taken"); } }, ms);
+}
+// A finished sentence, after heardWait: a task, or mid-task a correction. (Hands held while it was said
+// are let go after: by agent.correct when it is one, else here.)
+function heardTaken(fast) {
+  {
     heardTimer = null;
     const text = heardBuf.trim(); heardBuf = ""; $("cmd").value = ""; pillLive = ""; // taken: the live line starts empty for the next thing said
     clearTimeout(settleTimer); settleTimer = null; earlySpecs = 0; setEndpoint(ENDPOINT_MS); // the next sentence starts afresh
-    heardFast = fast ? { until: now() + FAST_HOLD_MS, resumed: false } : null;
+    heardFast = fast ? { until: now() + FAST_HOLD_MS } : null;
     const woke = heardWoke || !WAKE(); heardWoke = false;
     if (!text || ((FILLER.test(text) || text.split(/\s+/).filter((w) => !FILLER.test(w)).length === 0) && !answersQuestion(text))) return;
     if (echoesLastReply(text)) { ui.log(`ignored (my own reply): ${text}`); return; }
@@ -5775,7 +5891,7 @@ function scheduleHeard(ms) {
       if (sp && sameWords(sp.text, text) && sameWords(sp.task, task) && sp.obs) agent.run(task, sp);
       else { sp?.ctrl.abort(); agent.run(task); }
     }
-  }, ms);
+  }
 }
 const micError = (e) => ui.status(e.code === "not_implemented" ? "Voice input needs the newer helper: type the task"
   : e.code === "mic_denied" ? "Microphone is off for Tact Helper (System Settings › Privacy › Microphone)"
