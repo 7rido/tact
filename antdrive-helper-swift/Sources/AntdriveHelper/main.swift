@@ -120,6 +120,15 @@ func handle(_ line: String) {
         // The native floating button (Pill.swift).
         Pill.shared.update(args)
         Out.ok(id: id, ["state": args["state"] as? String ?? NSNull()])
+    case "pill_avoid":
+        // {frames?: [[x, y, w, h] | [x, y], ...]} top-left global points: what Tact is about to click,
+        // type into or point at. If the button or its bubble covers one, it stands aside, and the reply
+        // comes once it has. No frames: back to where the user put it (the task ended).
+        let rects: [CGRect] = (args["frames"] as? [[NSNumber]] ?? []).compactMap { f in
+            let v = f.map { CGFloat($0.doubleValue) }
+            return v.count == 4 ? CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) : v.count == 2 ? CGRect(x: v[0] - 14, y: v[1] - 14, width: 28, height: 28) : nil
+        }
+        Out.ok(id: id, Pill.shared.avoid(rects))
     case "pill_level":
         Pill.shared.setLevel((args["level"] as? NSNumber)?.doubleValue ?? 0)
         Out.ok(id: id, [:])
@@ -308,13 +317,15 @@ func handle(_ line: String) {
         if let v = factor("orb_scale", Pill.orbRange) { Pill.orbScale = v; pillChanged = true }
         if let v = args["high_contrast"] as? Bool { Pill.highContrast = v; pillChanged = true }
         if let v = (args["pill_dwell_ms"] as? NSNumber)?.intValue { Pill.dwellMs = v <= 0 ? 0 : min(max(v, 500), 5000) }
+        // pill_snap: a dragged button always goes to the nearer side of the screen (off: it stays where it is let go).
+        if let v = args["pill_snap"] as? Bool { Pill.snapEdges = v }
         if pillChanged { Pill.shared.refresh() }
         // cursor_speed: ms per 1000 pt the cursor takes to glide to a target (0 = jump).
         if let v = (args["cursor_speed"] as? NSNumber)?.intValue { Hands.cursorSpeed = v }
         // click_effects: a short orange ripple wherever the helper clicks.
         if let v = args["click_effects"] as? Bool { Highlight.clickEffects = v }
         var out: [String: Any] = ["cursor_speed": Hands.cursorSpeed, "click_effects": Highlight.clickEffects,
-                                  "reduce_motion": DrawStyle.reduceMotion, "high_contrast": DrawStyle.highContrast, "pill": Pill.metrics]
+                                  "reduce_motion": DrawStyle.reduceMotion, "high_contrast": DrawStyle.highContrast, "pill": Pill.metrics, "pill_snap": Pill.snapEdges]
         if (args["frames"] as? Bool) == true { out["frames"] = Pill.shared.frames() }
         if let p = args["pill_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["pill_snapshot"] = Pill.shared.snapshot(to: p) }
         Out.ok(id: id, out)
