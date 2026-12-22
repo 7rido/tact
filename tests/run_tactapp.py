@@ -6,6 +6,9 @@ APP, WORK = sys.argv[1], sys.argv[2]
 PORT = 47991
 # A second install (build-app.sh with TACT_PROFILE) keeps its things in the folders its Info.plist names.
 import plistlib; INFO = plistlib.load(open(APP + "/Contents/Info.plist", "rb"))
+# macOS ends the helper the moment it opens the microphone when the app has no reason to show (22 Dec 2026).
+MISSING = [k for k in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription") if not INFO.get(k)]
+if MISSING: sys.exit(f"FAIL the app's Info.plist lacks {MISSING}: voice would crash the helper")
 DATA, LOGS, BUNDLE = INFO.get("TactDataFolder", ".antdrive"), INFO.get("TactLogsFolder", "Antdrive"), os.path.basename(APP.rstrip("/"))
 HOME = WORK + "/home"; shutil.rmtree(WORK, ignore_errors=True); os.makedirs(HOME + "/" + DATA)
 REQ = WORK + "/requests.jsonl"

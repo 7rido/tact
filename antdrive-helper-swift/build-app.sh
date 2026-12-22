@@ -45,6 +45,8 @@ $EXTRA
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>A personal project, shared as it is.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Tact listens when you turn the microphone on.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Tact turns your voice into commands on this Mac.</string>
 </dict></plist>
 PLIST
 SIGN_ID="${ANTDRIVE_SIGN_ID:-}"
