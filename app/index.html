@@ -1747,6 +1747,7 @@ function mailContext(obs) {
 // words (Allow, Approve, Reset, Restart, Format, Turn Off ...) count only on a Button: a "Reset" read
 // off the pixels of a page, or a menu named "Format", is not asked about. The page can't tell a dialog
 // or sheet from its window (the helper doesn't say), so the button's role is the test.
+const SIGNUP_LABEL = /\b(create (?:an? |my |your )?(?:new )?account|register|sign ?up|join|i agree|agree(?: and continue| to)?|accept(?: all)?|get started|start (?:my |your )?(?:free )?trial)\b/i;
 const SECURITY_LABEL = /\b(always allow|remove from login items|delete account|uninstall|log ?out|sign ?out|shut ?down|erase)\b/i;
 const SECURITY_BUTTON = /\b(allow|grant|authori[sz]e|approve|restart|turn off|reset|format)\b/i;
 function securityClickLabel(t, role) {
@@ -1760,6 +1761,9 @@ function riskyClickLabel(label, role = "", obs = null) {
   if (securityClickLabel(t, role)) return true;
   if (/^(reply|reply all|reply to all|forward)$/i.test(t) && mailContext(obs)) return false;
   const w = t.split(/\s+/);
+  // Signing up or agreeing to terms makes an account or a promise in the user's name: asked first, by
+  // button, link or checkbox. A long row's words ("Join us for lunch on Friday", an email) don't count.
+  if (SIGNUP_LABEL.test(t) && !(CONTAINER_ROLE.test(String(role ?? "")) && w.length > 4)) return true;
   return RISKY_LABEL.test(CONTAINER_ROLE.test(String(role ?? "")) && w.length > 4 ? w.slice(0, 2).join(" ") : t);
 }
 // Apps where a typed line and Return run as a command (or a script), on the Mac and on Windows
