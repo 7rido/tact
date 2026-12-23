@@ -707,12 +707,22 @@ function staleTarget(a, planObs) {
 // when they differ; its aim() looks once more just before a click on a page.) aimSnap(a, planObs)
 // is what a step is aimed at in the newest look: the app, the window (its title with numbers left
 // out, so an unread count isn't another window), a dialog or sheet, each control it aims at (role,
-// name, place), the control and pixels under a spot it aims at, and for a key that acts on the
-// selection (Delete, Backspace, Return) what is focused or selected. aimMoved(before, after) says,
-// masked, what changed between two of them, or "".
+// name, place), words read from the pixels it aims at, the control and pixels under a spot it aims
+// at (and where the window is), the site in a browser's address field, and for a key that acts on
+// the selection (Delete, Backspace, Return) what is focused or selected. aimMoved(before, after)
+// says, masked, what changed between two of them, or "".
 const SELECTION_KEY = /^(?:(?:cmd|super|ctrl|control|alt|option|shift|fn)\+)*(?:delete|backspace|forward_delete|del|return|enter)$/i;
 const lookAge = (o) => o?.at ? now() - o.at : Infinity;
 const QUICK_LOOK_MS = 300; // a look younger than this is as good as a new one
+// The site a browser shows, from its address field ("" when there is none to read).
+const ADDRESS_FIELD = /address|url|location|smart search|search or enter|omnibox/i;
+function siteShown(o) {
+  if (!BROWSER_APP.test(o?.app?.name ?? "")) return "";
+  const f = (o?.elements ?? []).find((e) => ADDRESS_FIELD.test(e.label ?? "") && e.value && !/\s/.test(String(e.value).trim()));
+  if (!f) return "";
+  const v = String(f.value).trim();
+  try { const h = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`).hostname.replace(/^www\./, ""); return h.includes(".") ? h : ""; } catch { return ""; }
+}
 function aimPoint(a, planObs) {
   const s = /^s\d+$/.test(a.element ?? "") ? planObs?.seen?.find((w) => w.id === a.element) : null;
   if (s && Array.isArray(s.frame)) return [s.frame[0] + s.frame[2] / 2, s.frame[1] + s.frame[3] / 2];
@@ -739,9 +749,12 @@ async function aimSnap(a, planObs) {
   }
   const sig = p ? (await helper.call("region_sig", { rect: [p[0] - 30, p[1] - 30, 60, 60], ...(target ? { target_pid: target.pid } : {}) }).catch(() => null))?.sig ?? null : null;
   const onSelection = (a.action === "key" && SELECTION_KEY.test(String(a.text ?? "").trim())) || (a.action === "type" && !a.element && /\n$/.test(a.text ?? ""));
+  // (the page reads "selected" too, for a helper that reports it; the Mac helper reports "focused" only)
   const sel = onSelection ? els.filter((e) => e.focused || e.selected).map((e) => ({ role: e.role, label: e.label ?? "", value: String(e.value ?? "").slice(0, 200) })) : null;
+  // Words read from the pixels that it aims at, as the plan saw them.
+  const words = [a.element, a.start_element].filter((id) => /^s\d+$/.test(id ?? "")).map((id) => planObs?.seen?.find((w) => w.id === id)).filter((w) => w && Array.isArray(w.frame)).map((w) => ({ text: w.text, frame: w.frame }));
   return { app: o.app?.pid ?? o.app?.name ?? null, appName: o.app?.name ?? "", title: String(o.window?.title ?? "").replace(/\d+/g, "#").trim(), modal: o.window?.modal ?? null,
-    targets, spot: p ? { at: p, under: pick(under), sig, map: [toScreen, ...imgOrigin].join(",") } : null, sel };
+    site: siteShown(o), targets, words, spot: p ? { at: p, under: pick(under), sig, win: JSON.stringify(o.window?.frame ?? null) } : null, sel };
 }
 function aimMoved(b, n) {
   const q = (t) => `"${maskSecrets(String(t ?? "")).slice(0, 40)}"`;
@@ -752,6 +765,7 @@ function aimMoved(b, n) {
   if (b.app != null && n.app != null && b.app !== n.app) return `the front app is now ${q(n.appName)}`;
   if (b.title !== n.title) return "another window or tab is showing";
   if (n.modal && !b.modal) return `a ${n.modal === "sheet" ? "sheet" : "dialog"} came up`;
+  if (b.site && n.site && b.site !== n.site) return `another site is showing (${q(n.site)})`;
   const els = lastObs?.elements ?? [];
   for (const t of b.targets) {
     if (!t) continue;
@@ -759,8 +773,12 @@ function aimMoved(b, n) {
       : els.some((e) => e.role === t.role && nameOf(e) === nameOf(t) && near(e.frame, t.frame));
     if (!there) return `${said(t)} is no longer where it was`;
   }
+  // (only when the new look read the pixels too: with words read off the screen turned off there are none to compare)
+  if (b.words.length && lastObs?.seen?.length) for (const w of b.words) {
+    if (!lastObs.seen.some((x) => normName(x.text) === normName(w.text) && near(x.frame, w.frame))) return `the words ${q(w.text)} are no longer where they were`;
+  }
   if (b.spot && n.spot) {
-    if (b.spot.map !== n.spot.map) return "the window moved";
+    if (b.spot.win !== n.spot.win) return "the window moved";
     const u = b.spot.under, v = n.spot.under;
     if ((u?.role ?? "") !== (v?.role ?? "") || (u ? nameOf(u) : "") !== (v ? nameOf(v) : "")) return `what is at that spot changed${u ? ` (it was ${said(u)})` : ""}`;
     // Pixels there: a caret or a small animation changes a cell or two; something else shown there changes many.
@@ -774,12 +792,15 @@ function aimMoved(b, n) {
   return "";
 }
 // Just before a click with no ask (a page in a browser): the newest look, compared with the plan's.
-// A different app in front (not one this task opened) or a dialog or sheet that came up over the
-// page: why, masked, or "".
+// A different app in front (not one this task opened), a dialog or sheet that came up over the
+// page, or another site in the address field (another tab, or the page went elsewhere): why,
+// masked, or "".
 function coveredWhy(planObs, o, opened = "") {
   const app = o?.app?.name ?? "", was = planObs?.app?.name ?? "";
   if (app && was && app !== was && app.toLowerCase() !== String(opened ?? "").toLowerCase()) return `the front app is now "${maskSecrets(app).slice(0, 60)}"`;
   if (o?.window?.modal && !planObs?.window?.modal) return `a ${o.window.modal === "sheet" ? "sheet" : "dialog"} came up over it`;
+  const site = siteShown(o), was2 = siteShown(planObs);
+  if (site && was2 && site !== was2) return `another site is showing ("${maskSecrets(site).slice(0, 60)}")`;
   return "";
 }
 
@@ -3781,7 +3802,7 @@ const agent = {
     const yesHolds = async () => {
       if (!asked) return null;
       let why;
-      try { await observe({ image: false }); why = aimMoved(asked, await aimSnap(a, planObs)); }
+      try { await observe({ image: false, ocr: asked.words.length > 0 }); why = aimMoved(asked, await aimSnap(a, planObs)); }
       catch (e) { if (e instanceof StopTask) throw e; why = "I couldn't look at the screen again"; }
       if (!why) return null;
       await helper.call("guard", { armed: true });

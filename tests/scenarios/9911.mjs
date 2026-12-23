@@ -13,9 +13,10 @@ export default async ({ a, t, sleep, J, E, el, acts, observes, prompts }) => {
   const R = (id, label, y, extra = {}) => E(id, "Row", label, { frame: [100, y, 300, 20], ...extra });
   const pad = Array.from({ length: 10 }, (_, i) => B("e" + (i + 20), "Example filler " + i, [600, 30 * i + 20, 80, 20]));
   let flipped = false;
-  const screen = (before, after, app = { name: "Safari", pid: 1, bundle_id: "com.apple.Safari" }) => {
+  // (seen: words read from the pixels, before and after the flip)
+  const screen = (before, after, app = { name: "Safari", pid: 1, bundle_id: "com.apple.Safari" }, seen = [[], []]) => {
     flipped = false;
-    globalThis.__obsHook = (o) => ({ ...o, app, elements: [...(flipped ? after : before), ...pad], texts: [],
+    globalThis.__obsHook = (o) => ({ ...o, app, elements: [...(flipped ? after : before), ...pad], texts: [], seen: flipped ? seen[1] : seen[0],
       window: { ...o.window, frame: [0, 0, 800, 600], title: "Example orders" } });
   };
   // Runs a task whose one step asks; `change` flips the screen just before the yes.
@@ -72,6 +73,26 @@ export default async ({ a, t, sleep, J, E, el, acts, observes, prompts }) => {
   await sleep(300); flipped = true; await run; await sleep(100);
   globalThis.__sampleDelayMs = 0;
   t("a page click planned on an older look whose button has gone is not clicked: planned again", acts.length === a0 && a.lastSay === "Planned again.", `${acts.length - a0} act(s) | ${a.lastSay}`);
+
+  // 6. The same, with its button still in place but another site in the address field (another tab came up).
+  const addr = (v) => E("e9", "TextField", "Address and search bar", { frame: [200, 10, 400, 22], value: v });
+  screen([...next, addr("shop.example.com")], [...next, addr("mail.example.org")]);
+  globalThis.__sampleTexts = [J({ thought: "press next", risk: "none" }, { do: { action: "left_click", element: "e1" } }, { end: true, done: true, say: "Pressed next." }),
+    J({ thought: "another site", risk: "none" }, { end: true, done: true, say: "Planned again." })];
+  globalThis.__sampleDelayMs = 600;
+  a0 = acts.length;
+  const run6 = a.run("move on in the example form");
+  await sleep(300); flipped = true; await run6; await sleep(100);
+  globalThis.__sampleDelayMs = 0;
+  t("a page click when another site now shows in the address field is not clicked: planned again", acts.length === a0 && a.lastSay === "Planned again.", `${acts.length - a0} act(s) | ${a.lastSay}`);
+
+  // 7. A risky click on words read from the pixels: while the user is asked the list is sorted again,
+  // and other words now show at that place. The words are read again after the yes, so nothing is clicked.
+  const W = (text, y) => ({ id: "s1", text, frame: [100, y, 160, 20] });
+  screen([], [], { name: "Example Shop", pid: 6, bundle_id: "com.example.shop" }, [[W("Remove example item 3", 400)], [W("Remove example item 4", 400), { ...W("Remove example item 3", 440), id: "s2" }]]);
+  r = await askRun("remove the example item 3",
+    J({ thought: "remove it", risk: "delete" }, { do: { action: "left_click", element: "s1" } }, { end: true, done: true, say: "Removed it." }), true);
+  t("a yes for words read from the pixels is dropped when other words show there now", r.asked && r.confirms[0] === true && r.acted === 0 && r.dropped && r.say === "Planned again.", JSON.stringify(r));
 
   // 5. With a fresh plan's look, a page click adds no look: as many as the same click outside a browser.
   const looks = async (app) => {
