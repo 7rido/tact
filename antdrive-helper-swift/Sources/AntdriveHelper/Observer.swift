@@ -163,6 +163,11 @@ enum Observer {
             "focused_element": nz(snap.elements.first(where: \.focused)?.id),
             "elements_hash": hash,
             "texts": snap.texts,
+            // The dialog, sheet or alert in front: {"title": "...", "text": "..."}, else null. Its words
+            // are as on screen (at most 400 characters, never from a field): mask them like other texts.
+            "dialog": nz(snap.dialog),
+            // A password or permission prompt of macOS is on screen: act refuses input until it is answered.
+            "system_prompt": SystemPrompts.isShowing(),
             "seen": seen,
             "film": film,
             "clip": nz(clip),

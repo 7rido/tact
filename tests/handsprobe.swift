@@ -21,7 +21,7 @@ case "tap":
     let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]
     let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
     let cb: CGEventTapCallBack = { _, type, ev, _ in
-        out(["type": Int(type.rawValue), "code": Int(ev.getIntegerValueField(.keyboardEventKeycode)),
+        out(["type": Int(type.rawValue), "code": Int(ev.getIntegerValueField(.keyboardEventKeycode)), "x": Int(ev.location.x), "y": Int(ev.location.y),
              "flags": Int(ev.flags.rawValue & 0x00FF_0000), "tact": ev.getIntegerValueField(.eventSourceUserData) == 0x414E_5444_5249_5645])
         return Unmanaged.passUnretained(ev)
     }

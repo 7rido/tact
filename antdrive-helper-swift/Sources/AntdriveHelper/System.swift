@@ -7,9 +7,9 @@ import Foundation
 
 enum Permissions {
     static func status() -> [String: Any] {
-        [
-            // Posting CGEvents and reading the AX tree.
-            "accessibility": AXIsProcessTrusted(),
+        var s: [String: Any] = [
+            // Posting CGEvents and reading the AX tree (from macOS 27.3: in every app, see allApps).
+            "accessibility": Accessibility.granted(),
             // Any screenshot or ScreenCaptureKit stream.
             "screen_recording": CGPreflightScreenCaptureAccess(),
             // The listen-only event tap that detects takeover.
@@ -19,6 +19,12 @@ enum Permissions {
             // True when macOS charges permissions to this helper instead of Claude.
             "disclaimed": ProcessInfo.processInfo.environment["ANTDRIVE_DISCLAIMED"] == "1",
         ]
+        // From macOS 27.3 only: whether access covers every app, and the pane that grants that.
+        if let all = Accessibility.allApps() {
+            s["accessibility_all_apps"] = all
+            s["accessibility_pane"] = "System & App Protection Override"
+        }
+        return s
     }
 
     static func request(_ name: String) -> Bool {
@@ -26,11 +32,44 @@ enum Permissions {
         case "screen_recording": return CGRequestScreenCaptureAccess()
         case "input_monitoring": return CGRequestListenEventAccess()
         case "microphone": return Mic.request()
-        case "accessibility":
-            let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-            return AXIsProcessTrustedWithOptions(opts)
+        case "accessibility": return Accessibility.request()
         default: return false
         }
+    }
+}
+
+/// Accessibility as macOS grants it. Up to macOS 26 AXIsProcessTrusted says it all. From macOS 27.3
+/// access can be given to every app or only to apps the user picks, and AXIsProcessTrusted is true for
+/// either: Tact needs every app (it works in whatever app the person asks for), so from 27.3 the check
+/// asks about every app. The two constants are looked up at run time (this SDK doesn't declare them);
+/// if either is missing the plain check is used, as before. Nothing changes on macOS 26.
+/// Idea from skyfall (MIT), AccessibilityAccess.isGrantedForAllApps.
+enum Accessibility {
+    static func granted() -> Bool { allApps() ?? AXIsProcessTrusted() }
+
+    /// Whether access covers every app, on macOS 27.3 or later; nil before (or without the constants).
+    static func allApps() -> Bool? { check(prompt: false) }
+
+    /// Asks macOS for access (for every app from 27.3, where macOS may show no dialog of its own).
+    static func request() -> Bool {
+        if let all = check(prompt: true) { return all }
+        return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+
+    private static func check(prompt: Bool) -> Bool? {
+        guard newerThan27_2, let target = constant("kAXTrustedCheckOptionTargetBundleIdentifier"),
+              let all = constant("kAXTrustedCheckTargetAllApplications") else { return nil }
+        let opts: [CFString: Any] = ["AXTrustedCheckOptionPrompt" as CFString: prompt, target: all]
+        return AXIsProcessTrustedWithOptions(opts as CFDictionary)
+    }
+    private static var newerThan27_2: Bool {
+        if #available(macOS 27.3, *) { return true }
+        return false
+    }
+    /// A CFString constant of the running macOS by name, or nil (-2 is RTLD_DEFAULT).
+    private static func constant(_ name: String) -> CFString? {
+        guard let p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
+        return p.load(as: Optional<Unmanaged<CFString>>.self)?.takeUnretainedValue()
     }
 }
 

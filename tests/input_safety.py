@@ -1,8 +1,9 @@
 # The helper's input-safety rules, checked without a screen: which field labels read like a password,
 # which apps are always hidden, how typed text splits at line breaks, and when macOS Secure Input stops
 # typing (a stand-in, tests/secureinput.swift, turns it on for a moment). Runs the built helper in a
-# stand-in home under tests/nokeychain.sb (like keys_standin.py), and sends it no act or observe, so
-# nothing is typed, clicked, opened or looked at on this Mac.
+# stand-in home under tests/nokeychain.sb (like keys_standin.py), and sends it no observe, so nothing is
+# typed, clicked, opened or looked at on this Mac. (Its one act, with a macOS prompt faked by
+# ANTDRIVE_TEST_SYSTEM_PROMPT=1, is a wait and a click with no observation to aim at: nothing is sent.)
 #   python3 tests/input_safety.py <path to antdrive-helper>
 # On CI (CI=1) it also asks act to open a password manager, to see the refusal end to end: a fresh
 # runner has nothing to lose if that ever went wrong. Never on a real Mac.
@@ -34,7 +35,20 @@ cmds = [{"id": 1, "cmd": "safety_selftest", "args": {"labels": labels_yes + labe
         {"id": 14, "cmd": "safety_selftest", "args": {"text": "one\r\ntwo\r\n", "bundle_id": "com.microsoft.teams2"}},
         {"id": 15, "cmd": "safety_selftest", "args": {"text": "search words\n", "bundle_id": "com.google.Chrome"}},
         {"id": 12, "cmd": "safety_selftest", "args": {"app_names": ["Passwords", "Keychain Access", "keychain access.app",
-                                                                  "com.1password.1password", "TextEdit", "Calculator"]}}]
+                                                                  "com.1password.1password", "TextEdit", "Calculator"]}},
+        {"id": 16, "cmd": "safety_selftest", "args": {"prompt_windows": [
+            ["com.apple.SecurityAgent", "SecurityAgent", 420, 260, 1], [None, "SecurityAgent", 420, 260, 1],
+            ["com.apple.LocalAuthentication.UIAgent", "coreautha", 300, 200, 1], [None, "universalAccessAuthWarn", 500, 200, 1],
+            ["com.apple.UserNotificationCenter", "UserNotificationCenter", 420, 180, 1], [None, "CoreServicesUIAgent", 500, 240, 1],
+            ["com.apple.loginwindow", "loginwindow", 480, 220, 1],
+            # not prompts: other apps, near-miss names, tiny or invisible windows, the lock screen's shield
+            ["com.apple.notificationcenterui", "Notification Center", 360, 120, 1], ["com.apple.TextEdit", "TextEdit", 600, 400, 1],
+            [None, "SecurityAgentHelper", 420, 260, 1], ["com.example.securityagent", "Example", 420, 260, 1],
+            ["com.apple.SecurityAgent", "SecurityAgent", 40, 40, 1], ["com.apple.SecurityAgent", "SecurityAgent", 420, 260, 0],
+            ["com.apple.loginwindow", "loginwindow", 2560, 1440, 1]],
+            "system_prompt_now": True}},
+        {"id": 17, "cmd": "safety_selftest", "args": {"pill_events": [[0x414E544452495645, 0], [0x414E544452495645, 4242], [0, -1], [0, 0], [0, 4242], [7, 4242]]}}]
+n_prompt_yes = 7
 
 root = tempfile.mkdtemp(prefix="tact-safety-")
 env = dict(os.environ, ANTDRIVE_ROOT=root, ANTDRIVE_NO_REFOCUS="1")
@@ -112,6 +126,28 @@ else:
 hn = got.get(12, {}).get("hidden_names")
 t("open_app knows Passwords and Keychain Access by name (Keychain Access is outside the app folders)",
   hn == [True, True, True, True, False, False], hn)
+sp = got.get(16, {}).get("system_prompt", [])
+t("macOS password and permission prompts are known by owner (bundle id or process name)", sp[:n_prompt_yes] == [True] * n_prompt_yes, sp)
+t("  other windows are not (exact names, big enough, visible, not the lock screen)", sp[n_prompt_yes:] == [False] * (len(sp) - n_prompt_yes) and len(sp) > n_prompt_yes, sp)
+if got.get(16, {}).get("system_prompt_now") is False: t("  and none is on screen now", True)
+else: print("skip   a macOS prompt seems to be on screen now:", got.get(16, {}).get("system_prompt_now"))
+te = got.get(17, {})
+t("the pill's yes buttons know Tact's own clicks: tagged, or posted by the helper itself", te.get("tact_event") == [True, True, True, False, False, False], te.get("tact_event"))
+t("  also as the NSEvent the button gets", te.get("tact_nsevent") == {"tagged": True, "untagged_here": True}, te.get("tact_nsevent"))
+# A prompt on screen (forced by ANTDRIVE_TEST_SYSTEM_PROMPT=1): act refuses input steps, waiting still works.
+# The click has no observation to aim at, so even a helper without the rule sends nothing.
+env_sp = dict(env, ANTDRIVE_TEST_SYSTEM_PROMPT="1")
+def helper_env(e, cmds):
+    global env
+    saved, env = env, e
+    try: return helper(cmds)
+    finally: env = saved
+r = helper_env(env_sp, [{"id": 1, "cmd": "act", "args": {"actions": [{"action": "wait", "duration": 0.05}, {"action": "left_click", "coordinate": [1, 1]}]}}]).get(1, {})
+res = r.get("results", [{}, {}])
+t("while a macOS prompt shows, a click is refused with system_prompt", len(res) == 2 and res[1].get("ok") is False and str(res[1].get("error", "")).startswith("system_prompt"), res)
+t("  and a wait still runs", bool(res) and res[0].get("ok") is True, res[:1])
+hp = helper([{"id": 1, "cmd": "hello"}]).get(1, {}).get("permissions", {})
+t("hello still reports accessibility as a yes or no (this macOS: no accessibility_all_apps)", isinstance(hp.get("accessibility"), bool), hp)
 if ON_CI:
     for i, name in [(10, "Passwords"), (11, "Keychain Access")]:
         # One act per helper: a second act while the first still runs would be refused as busy.

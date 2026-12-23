@@ -297,6 +297,18 @@ final class WaveView: NSView {
 final class PillButton: NSButton {
     var actionID = ""
     var primary = false { didSet { needsDisplay = true } }
+    /// Buttons that only stop, cancel or take back: any press counts. Every other one ("Do it", "Now",
+    /// and any added later) says yes to something, so Tact's own clicks never press it (Pill.isTactEvent).
+    static let safeIDs: Set<String> = ["no", "cancel", "stop", "undo"]
+    var saysYes: Bool { !Self.safeIDs.contains(actionID) }
+    override func mouseDown(with e: NSEvent) {
+        if saysYes, Pill.isTactEvent(e) {
+            log("pill: Tact's own click on \"\(title)\" ignored (only the person's own click says yes)")
+            Out.event("pill_click_refused", ["button": actionID, "why": "tact_event"])
+            return
+        }
+        super.mouseDown(with: e)
+    }
     static var fontSize: CGFloat { (12 * Pill.textScale).rounded() }
     static var height: CGFloat { max((24 * Pill.scale).rounded(), ceil(fontSize * 1.9)) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -321,6 +333,9 @@ final class PillButton: NSButton {
         let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             guard let self, let st = self.dwellStart else { return }
             self.needsDisplay = true
+            // Tact's own pointer moved here (or moved at all while it rested): not the person's dwell,
+            // so a button that says yes is not pressed.
+            if self.saysYes, Hands.lastPointerPostAt > st.addingTimeInterval(-1) { self.cancelDwell(); return }
             if Date().timeIntervalSince(st) * 1000 >= Double(Pill.dwellMs) {
                 self.cancelDwell()
                 if let a = self.action { NSApp.sendAction(a, to: self.target, from: self) }
@@ -391,6 +406,8 @@ final class PillView: GlassView {
     private var longTimer: DispatchWorkItem?
     private var longFired = false
     private var singleClick: DispatchWorkItem?
+    /// The press now going on is one of Tact's own (Pill.isTactEvent): its release is ignored too.
+    private var tactPress = false
     /// Resizing by hand: the knob, Option-drag, or a pinch. Starting size, where the drag began, the
     /// way that grows it, and how many points of drag double it (about the glass's diagonal, so the
     /// knob stays under the pointer).
@@ -509,6 +526,14 @@ final class PillView: GlassView {
     // A press held for half a second is "long" (talk); two clicks are "double" (repeat the last task);
     // one click waits that long to be sure it isn't the first of two.
     override func mouseDown(with e: NSEvent) {
+        // Tact's own click on the pill: ignored, press and release. A plain click means "Do it" while
+        // Tact asks, a double click repeats the last task: only the person's own click does either.
+        tactPress = Pill.isTactEvent(e)
+        if tactPress {
+            log("pill: Tact's own click on the button ignored")
+            Out.event("pill_click_refused", ["button": "pill", "why": "tact_event"])
+            return
+        }
         downAt = NSEvent.mouseLocation; dragged = false; longFired = false
         longTimer?.cancel()
         // The knob, or Option held: this press resizes (never a click, a long press or a move).
@@ -527,6 +552,7 @@ final class PillView: GlassView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
     override func mouseDragged(with e: NSEvent) {
+        if tactPress { return }
         if let r = resize {
             let now = NSEvent.mouseLocation
             let along = (now.x - r.from.x) * r.dir.dx + (now.y - r.from.y) * r.dir.dy
@@ -543,6 +569,7 @@ final class PillView: GlassView {
         Pill.shared.followBubble()
     }
     override func mouseUp(with e: NSEvent) {
+        if tactPress || Pill.isTactEvent(e) { tactPress = false; return }
         longTimer?.cancel()
         defer { downAt = nil }
         if resize != nil {
@@ -635,6 +662,18 @@ final class BubbleView: GlassView {
 
 final class Pill {
     static let shared = Pill()
+    /// Whether a mouse event on the button came from Tact itself: Hands tags every event it posts with
+    /// adMagic, and an event posted by this process is Tact's even without the tag. The person's own
+    /// clicks (and other assistive input, such as a switch or a head pointer) are neither, so they
+    /// still work. Idea from skyfall (MIT): its confirm strip takes only an untagged click.
+    static func isTactEvent(_ e: NSEvent?) -> Bool {
+        guard let cg = e?.cgEvent else { return false }
+        return isTactEvent(userData: cg.getIntegerValueField(.eventSourceUserData),
+                           sourcePid: cg.getIntegerValueField(.eventSourceUnixProcessID))
+    }
+    static func isTactEvent(userData: Int64, sourcePid: Int64) -> Bool {
+        userData == adMagic || sourcePid == Int64(getpid())
+    }
     /// How big Antdrive draws itself (settings command; the user can just ask: "make your text bigger").
     ///   scale      the floating button itself: its height, the orb, the waveform, the buttons
     ///   textScale  the words: the step text in the button, the reply bubble, the button titles
