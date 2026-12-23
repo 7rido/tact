@@ -88,18 +88,88 @@ struct SttError: Error, CustomStringConvertible {
     let description: String
 }
 
+/// The channel listened to, on an input with several (an audio interface with the microphone on its
+/// second input, or a device whose first channel is silent): the loudest one, picked again every
+/// second, changed only for one clearly louder for a whole second, so it does not flap between two
+/// that are about as loud. A channel that is flat silent is left at once (within a tenth of a second)
+/// for one that has sound, so the first words are not lost.
+/// With echo cancellation (voice processing) on, channel 0 carries the cancelled signal: it is kept
+/// whatever is louder, and left only after a whole second of flat silence on it (a short run of zeros
+/// never hands Tact a channel that still has its own voice in it); back to it as soon as it has sound.
+/// Idea from skyfall (MIT), which picks the loudest channel instead of letting a converter mix them.
+struct ChannelPicker {
+    private(set) var channel = 0
+    static let slice = 0.1          // seconds per slice
+    static let slices = 10          // slices per decision (1 s)
+    static let silent: Float = 1e-5 // a level this low is a channel with nothing on it
+    static let floor: Float = 0.002 // a channel quieter than this is never switched to for loudness
+    static let louder: Float = 2.5  // how much louder another channel must be, over a whole second
+    private var sums: [Float] = []       // this slice: sum of squares per channel
+    private var frames = 0               // this slice: frames
+    private var window: [[Float]] = []   // the last slices' mean squares per channel
+    private var sinceDecision = 0
+
+    /// Notes one buffer; returns a reason when the channel changed.
+    mutating func note(_ buf: AVAudioPCMBuffer, aec: Bool) -> String? {
+        let n = Int(buf.format.channelCount)
+        guard n > 1, !buf.format.isInterleaved, let data = buf.floatChannelData, buf.frameLength > 0 else { return nil }
+        if sums.count != n { sums = [Float](repeating: 0, count: n); frames = 0; window = []; channel = min(channel, n - 1) }
+        let len = Int(buf.frameLength)
+        for c in 0..<n {
+            var s: Float = 0
+            let p = data[c]
+            for i in 0..<len { s += p[i] * p[i] }
+            sums[c] += s
+        }
+        frames += len
+        guard Double(frames) >= buf.format.sampleRate * Self.slice else { return nil }
+        let slice = sums.map { $0 / Float(frames) }
+        sums = [Float](repeating: 0, count: n); frames = 0
+        window.append(slice); if window.count > Self.slices { window.removeFirst() }
+        sinceDecision += 1
+        let level = { (c: Int, over: [[Float]]) -> Float in sqrt(over.reduce(0) { $0 + $1[c] } / Float(max(1, over.count))) }
+        let best = (0..<n).max { slice[$0] < slice[$1] } ?? 0
+        // The channel in use is flat silent and another has sound: change now (without echo
+        // cancellation; with it, only once channel 0 was flat silent for a whole second, below).
+        if !aec, sqrt(slice[channel]) < Self.silent, best != channel, sqrt(slice[best]) >= Self.silent * 10 {
+            let was = channel; channel = best; return "channel \(was) is silent, channel \(best) has sound"
+        }
+        guard sinceDecision >= Self.slices, window.count >= Self.slices else { return nil }
+        sinceDecision = 0
+        if aec {
+            // Back to the echo-cancelled channel as soon as it carries sound again; away from it only
+            // when it was flat silent for the whole second and another channel had sound.
+            if channel != 0, level(0, window) >= Self.silent * 10 { let was = channel; channel = 0; return "back from \(was) to channel 0 (echo cancelled)" }
+            let other = (1..<n).max { level($0, window) < level($1, window) } ?? 0
+            if channel == 0, window.allSatisfy({ sqrt($0[0]) < Self.silent }), other != 0, level(other, window) >= Self.silent * 10 {
+                channel = other; return "channel 0 (echo cancelled) was silent for a second, channel \(other) has sound"
+            }
+            return nil
+        }
+        let loudest = (0..<n).max { level($0, window) < level($1, window) } ?? channel
+        let now = level(channel, window), top = level(loudest, window)
+        if loudest != channel, top >= Self.floor, top > now * Self.louder {
+            let was = channel; channel = loudest
+            return String(format: "channel %d is louder (%.4f against %.4f on channel %d)", loudest, top, now, was)
+        }
+        return nil
+    }
+}
+
 /// One opening of the audio: the microphone through AVAudioEngine, or (tests) a recording read
 /// out in real time. Opening again makes a new one; buffers of an old one are ignored (`gen`).
 @available(macOS 26, *)
 private final class AudioIn {
     let gen: Int
     let format: AVAudioFormat     // what arrives
-    let mono: AVAudioFormat       // its first channel
+    let mono: AVAudioFormat       // one of its channels (picker.channel)
     let converter: AVAudioConverter
     var engine: AVAudioEngine?
     var aecOn = false
     var macsOwn = false
     var device = AudioDeviceID(0)  // the default input when it was opened
+    /// Which channel of a several-channel input is listened to (only the audio thread uses it).
+    var picker = ChannelPicker()
     private let lock = NSLock()
     private var shut = false
     var isShut: Bool { lock.withLock { shut } }
@@ -108,7 +178,8 @@ private final class AudioIn {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw SttError(code: "speech_unavailable", description: "No usable microphone input")
         }
-        // Voice processing can expose several channels; the analyzer wants mono: take channel 0.
+        // Voice processing and audio interfaces can expose several channels; the analyzer wants mono:
+        // one channel, picked by ChannelPicker (channel 0 to begin with).
         let mono = format.channelCount > 1
             ? AVAudioFormat(commonFormat: format.commonFormat, sampleRate: format.sampleRate, channels: 1, interleaved: false) ?? format
             : format
@@ -681,7 +752,9 @@ final class Listener {
     /// Every buffer of audio, from the microphone's tap or the test player.
     private func ingest(_ buf: AVAudioPCMBuffer, _ a: AudioIn) {
         let now = Date()
-        let rms = Self.rms(buf)
+        if let why = a.picker.note(buf, aec: a.aecOn) { log("microphone: listening to channel \(a.picker.channel) of \(a.format.channelCount): \(why)") }
+        let channel = a.picker.channel
+        let rms = Self.rms(buf, channel: channel)
         var state: [String: Any]?
         let use = lock.withLock { () -> Bool in
             // (An open given up on that still finished has the same gen until it is let go: not it.)
@@ -705,7 +778,7 @@ final class Listener {
         }
         guard use else { return }
         levelEvent(rms)
-        let src = a.format.channelCount > 1 ? Self.firstChannel(buf, a.mono) : buf
+        let src = a.format.channelCount > 1 ? Self.oneChannel(buf, channel, a.mono) : buf
         guard let src, let target = lock.withLock({ analyzerFormat }) else { return }
         let cap = AVAudioFrameCount(Double(src.frameLength) * target.sampleRate / a.format.sampleRate) + 16
         guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: cap) else { return }
@@ -758,15 +831,17 @@ final class Listener {
         give(quiet)
     }
 
-    private static func rms(_ buf: AVAudioPCMBuffer) -> Float {
-        guard let ch = buf.floatChannelData?[0], buf.frameLength > 0 else { return 0 }
+    private static func rms(_ buf: AVAudioPCMBuffer, channel: Int = 0) -> Float {
+        let c = channel < Int(buf.format.channelCount) && !buf.format.isInterleaved ? channel : 0
+        guard let ch = buf.floatChannelData?[c], buf.frameLength > 0 else { return 0 }
         var sum: Float = 0
         for i in 0..<Int(buf.frameLength) { sum += ch[i] * ch[i] }
         return sqrt(sum / Float(buf.frameLength))
     }
 
-    private static func firstChannel(_ buf: AVAudioPCMBuffer, _ mono: AVAudioFormat) -> AVAudioPCMBuffer? {
-        guard let src = buf.floatChannelData?[0], let out = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buf.frameLength),
+    private static func oneChannel(_ buf: AVAudioPCMBuffer, _ channel: Int, _ mono: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let c = channel < Int(buf.format.channelCount) && !buf.format.isInterleaved ? channel : 0
+        guard let src = buf.floatChannelData?[c], let out = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buf.frameLength),
               let dst = out.floatChannelData?[0] else { return nil }
         out.frameLength = buf.frameLength
         dst.update(from: src, count: Int(buf.frameLength))

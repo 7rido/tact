@@ -53,6 +53,22 @@ def speech(name, text, voice="Samantha"):
     subprocess.run(["say", "-v", voice, "-o", path, "--data-format=LEF32@16000", text], check=True)
     return path
 
+def stereo(name, text, left, right):
+    """A 2-channel file of one spoken sentence: each channel the speech times its gain (0 = silent)."""
+    import wave, array
+    mono = os.path.join(tmp, name + "-mono.wav")
+    subprocess.run(["say", "-v", "Samantha", "-o", mono, "--data-format=LEI16@16000", text], check=True)
+    with wave.open(mono, "rb") as w: a = array.array("h", w.readframes(w.getnframes()))
+    out = array.array("h", [0]) * (2 * len(a))
+    out[0::2] = array.array("h", (int(x * left) for x in a)); out[1::2] = array.array("h", (int(x * right) for x in a))
+    path = os.path.join(tmp, name + ".wav")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(16000); w.writeframes(out.tobytes())
+    return path
+def helper_log():
+    try: return open(os.path.join(tmp, "helper.log")).read()
+    except OSError: return ""
+
 def zeros(name, seconds):
     import wave
     path = os.path.join(tmp, name + ".wav")
@@ -60,10 +76,10 @@ def zeros(name, seconds):
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b"\0\0" * int(16000 * seconds))
     return path
 
-def run(path, endpoint=900, flush="silence", chunk=20, quiet=3.5, stall=False, stuck=None, more=0.0):
+def run(path, endpoint=900, flush="silence", chunk=20, quiet=3.5, stall=False, stuck=None, more=0.0, aec=True):
     """Listens to one file; returns (start reply, events)."""
     drain()
-    r = call("stt_start", {"continuous": True, "endpoint_ms": endpoint,
+    r = call("stt_start", {"continuous": True, "endpoint_ms": endpoint, "aec": aec,
                            "test_audio": {"path": path, "chunk_ms": chunk, "then_quiet_s": quiet, "then_stall": stall, "stuck": stuck}}, timeout=20)
     if not r.get("ok"): return r, []
     call("stt_config", {"flush": flush})
@@ -87,6 +103,29 @@ try:
     u = utts(ev)
     t("a sentence comes back as one utterance", len(u) == 1 and "example report" in norm(u[0]["text"]), u)
     t("  at the page's pause, not long after it", bool(u) and u[0]["silence_ms"] < 900 + 250, u and u[0]["silence_ms"])
+
+    # Inputs with several channels: the one with the voice is heard, not always the first.
+    st = stereo("right", "[[slnc 700]] Open the example report in Pages.", 0, 1)
+    for aec in (True, False):
+        _, ev = run(st, aec=aec)
+        u = utts(ev)
+        t(f"a 2-channel input with the voice on its second channel only is heard ({'with' if aec else 'without'} echo cancellation)",
+          len(u) == 1 and "example report" in norm(u[0]["text"]), u or states(ev))
+    n0 = len(helper_log())
+    _, ev = run(stereo("louder", "[[slnc 700]] Open the example report in Pages.", 0.06, 1), aec=False)
+    log_now = helper_log()[n0:]
+    t("  without echo cancellation a clearly louder second channel is taken within about a second", "listening to channel 1 of 2" in log_now,
+      [l for l in log_now.splitlines() if "channel" in l][:3])
+    n0 = len(helper_log())
+    _, ev = run(stereo("even", "[[slnc 700]] Open the example report in Pages.", 1, 0.8), aec=False)
+    log_now = helper_log()[n0:]
+    t("  two about as loud: no switching back and forth", "listening to channel" not in log_now and len(utts(ev)) == 1,
+      [l for l in log_now.splitlines() if "channel" in l][:3])
+    n0 = len(helper_log())
+    _, ev = run(stereo("aecloud", "[[slnc 700]] Open the example report in Pages.", 0.06, 1), aec=True)
+    log_now = helper_log()[n0:]
+    t("  with echo cancellation the first (cancelled) channel is kept while it has sound", "listening to channel" not in log_now,
+      [l for l in log_now.splitlines() if "channel" in l][:3])
 
     # Pauses inside a sentence must not split it (900 ms, the page's usual pause).
     for gap in (300, 500, 700):

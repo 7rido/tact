@@ -139,6 +139,11 @@ enum Hands {
             let t = Date()
             moveMs = 0
             do {
+                // A password or permission prompt of macOS on screen: no input at all until the person
+                // has answered it (SystemPrompts.swift).
+                if !SystemPrompts.allowedSteps.contains(name), SystemPrompts.isShowing() {
+                    throw HelperError(SystemPrompts.refusal)
+                }
                 // Password managers and sign-in prompts: never any input, private mode or not, and never opened.
                 if !["open_app", "open_url", "wait", "files"].contains(name),
                    Privacy.isAlwaysHidden((targetApp() ?? Apps.userFront())?.bundleIdentifier) {
@@ -548,9 +553,18 @@ enum Hands {
         }
     }
 
+    /// When Tact last posted a pointer event on screen (not out of sight): the pill's dwell press
+    /// tells Tact's own pointer resting on a button from the person's.
+    private static let postLock = NSLock()
+    private static var _lastPointerPostAt = Date.distantPast
+    static var lastPointerPostAt: Date { postLock.withLock { _lastPointerPostAt } }
+    static let pointerEventTypes: Set<CGEventType> = [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown,
+                                                      .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged]
+
     static func post(_ ev: CGEvent) {
         ev.setIntegerValueField(.eventSourceUserData, value: adMagic)
         noteHeld(ev)
+        if targetPid == nil, pointerEventTypes.contains(ev.type) { postLock.withLock { _lastPointerPostAt = Date() } }
         guard let pid = targetPid else { ev.post(tap: .cghidEventTap); return }
         let mouseTypes: Set<CGEventType> = [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
                                             .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel]

@@ -1,9 +1,10 @@
 // Antdrive Test Target: a small window to aim tests at, so tests never touch a real app.
 //
-//   AntdriveTestTarget <log.jsonl> [page.html] [--front | --top] [--all-spaces]
+//   AntdriveTestTarget <log.jsonl> [page.html] [--front | --top] [--all-spaces] [--dialog]
 //
 // It holds a button, a text field, a canvas with a draggable box (right-click opens a menu) and,
-// when a page is given, that page in a web view. Everything that happens to it is appended to the
+// when a page is given, that page in a web view. With --dialog, an "Open dialog" button below the canvas
+// asks a made-up question in an alert run modally (its press answers only once the alert is closed). Everything that happens to it is appended to the
 // log as JSON lines, with whether the app was active and where the real pointer was at that moment.
 // By default the window opens BEHIND other windows and the app never activates itself.
 
@@ -95,6 +96,8 @@ final class DropView: NSView {
 final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSTextFieldDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var presses = 0
+    var dialogs = 0
+    var askButton: NSButton?
     let status = NSTextField(labelWithString: "Presses: 0")
     let field = NSTextField(string: "")
     var web: WKWebView?
@@ -102,7 +105,8 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, NST
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let hasPage = pagePath != nil
-        let size = NSSize(width: hasPage ? 1180 : 460, height: hasPage ? 600 : 420)
+        let dialog = args.contains("--dialog")
+        let size = NSSize(width: hasPage ? 1180 : 460, height: (hasPage ? 600 : 420) + (dialog ? 44 : 0))
         let rect = NSRect(origin: NSPoint(x: 120, y: 160), size: size)
         if args.contains("--all-spaces") {
             // A panel that never makes its app active: a test clicking it leaves the person's focus alone.
@@ -139,6 +143,13 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, NST
         menu.addItem(NSMenuItem(title: "Do nothing", action: nil, keyEquivalent: ""))
         canvas.menu = menu
         for v in [button, status, field, canvas] as [NSView] { root.addSubview(v) }
+        if dialog {
+            let ask = NSButton(title: "Open dialog", target: self, action: #selector(askDialog))
+            ask.frame = NSRect(x: 16, y: 10, width: 130, height: 30)
+            ask.setAccessibilityLabel("Open dialog")
+            root.addSubview(ask)
+            askButton = ask
+        }
 
         if let pagePath {
             let cfg = WKWebViewConfiguration()
@@ -203,6 +214,17 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, NST
         let r = window.convertToScreen(v.convert(v.bounds, to: nil))
         let h = NSScreen.screens.first?.frame.height ?? 0
         return [Int(r.minX), Int(h - r.maxY)]
+    }
+    @objc func askDialog() {
+        dialogs += 1
+        note("dialog_opened", ["count": dialogs, "ask_origin": askButton.map { origin(of: $0) } ?? []])
+        let a = NSAlert()
+        a.messageText = "Keep the example draft?"
+        a.informativeText = "The example draft has changes that are not saved yet."
+        a.addButton(withTitle: "Keep")
+        a.addButton(withTitle: "Cancel")
+        let r = a.runModal()
+        note("dialog_closed", ["answer": r == .alertFirstButtonReturn ? "Keep" : "Cancel"])
     }
     @objc func pressed() {
         presses += 1; status.stringValue = "Presses: \(presses)"

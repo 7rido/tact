@@ -53,6 +53,8 @@ enum AX {
         var elements: [Element]
         /// Words on screen that aren't controls (static text): checks look for results here.
         var texts: [String] = []
+        /// The dialog, sheet or alert in front, if any: {"title", "text"} (see dialogInfo).
+        var dialog: [String: String]? = nil
     }
 
     static func snapshot(maxElements: Int, pid target: pid_t? = nil) -> Snapshot {
@@ -89,6 +91,7 @@ enum AX {
         var winFrame: CGRect?
         var found: [(Element, AXUIElement)] = []
         var texts: [String] = []
+        var dialogEl: AXUIElement?
         // A pinned app that isn't in front may report no focused or main window: take its first one.
         var chosen = attr(app, "AXFocusedWindow").flatMap(asElement) ?? attr(app, "AXMainWindow").flatMap(asElement)
             ?? (target != nil ? pinnedWindow(app) : nil)
@@ -111,6 +114,12 @@ enum AX {
             // which, so a wait can tell a question that came up from a page that only changed.
             if ["AXDialog", "AXSystemDialog"].contains(attr(win, "AXSubrole").flatMap(asString) ?? "") { window?["modal"] = "dialog" }
             else if role(win) == "AXSheet" || children(win).contains(where: { role($0) == "AXSheet" }) { window?["modal"] = "sheet" }
+            // The same, for what the dialog says: a sheet over the window first (its parent may call
+            // itself a dialog too), else the window itself.
+            let sub = attr(win, "AXSubrole").flatMap(asString) ?? ""
+            if role(win) == "AXSheet" { dialogEl = win }
+            else if let sheet = children(win).first(where: { role($0) == "AXSheet" }) { dialogEl = sheet }
+            else if dialogSubroles.contains(sub) { dialogEl = win }
             walk(win, clip: winFrame, into: &found, texts: &texts)
         }
         // Menu bar, one level: lets the model use menus by name.
@@ -139,10 +148,17 @@ enum AX {
                 let sub = attr(w, "AXSubrole").flatMap(asString) ?? ""
                 guard ["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(sub) else { continue }
                 if sub != "AXFloatingWindow", window != nil, window?["modal"] == nil { window?["modal"] = "dialog" }
+                if sub != "AXFloatingWindow", dialogEl == nil { dialogEl = w }
                 let wf = frame(attr(w, "AXPosition"), attr(w, "AXSize"))
                 walk(w, clip: wf, into: &found, texts: &texts)
             }
         }
+        // A dialog inside a web page (role="dialog" / "alertdialog"), found from the focused control
+        // outwards; else a small window that holds nothing but words and buttons (an alert that names
+        // itself an ordinary window).
+        if dialogEl == nil { dialogEl = focusedDialog(app) }
+        if dialogEl == nil, let win = chosen, looksLikeAlert(win) { dialogEl = win }
+        let dialog = dialogEl.flatMap(dialogInfo)
         // Reading order: top to bottom in 8 pt bands, then left to right.
         found.sort { a, b in
             let (ay, by) = ((a.0.frame.minY / 8).rounded(.down), (b.0.frame.minY / 8).rounded(.down))
@@ -168,7 +184,77 @@ enum AX {
             newRefs.append(r)
         }
         lock.lock(); refs = newRefs; lock.unlock()
-        return Snapshot(app: appInfo, window: window, windowFrame: winFrame, elements: elements, texts: texts)
+        return Snapshot(app: appInfo, window: window, windowFrame: winFrame, elements: elements, texts: texts, dialog: dialog)
+    }
+
+    // MARK: dialogs
+
+    /// Subroles that make a window (or a web page's group) a dialog. A sheet always is one.
+    static let dialogSubroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"]
+    /// What a dialog holds besides its message (the files of a Save panel, what someone typed): not read.
+    static let dialogContentRoles: Set<String> = ["AXTable", "AXOutline", "AXList", "AXBrowser", "AXTextArea", "AXTextField",
+                                                  "AXSecureTextField", "AXComboBox", "AXSearchField", "AXMenu", "AXGrid"]
+    static let dialogTextMax = 400
+
+    /// What a dialog says: its title and its words (static text and headings only, never what is in a
+    /// field, so nothing typed and no password is ever read), at most dialogTextMax characters. nil
+    /// when it says nothing. Only called for an app that may be read (snapshot returns before that for
+    /// Tact itself, private mode and the always-hidden apps). Idea from skyfall (MIT).
+    static func dialogInfo(_ el: AXUIElement) -> [String: String]? {
+        var words: [String] = []
+        var queue = [el], head = 0
+        while head < queue.count, head < 80 {
+            let n = queue[head]; head += 1
+            guard let v = multi(n) else { continue }
+            let r = v[I.role].flatMap(asString) ?? ""
+            if r == "AXStaticText" || r == "AXHeading",
+               let s = [v[I.value], v[I.title], v[I.desc]].lazy.compactMap({ $0.flatMap(asString)?
+                   .trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty }), words.last != s {
+                words.append(s.replacingOccurrences(of: "\n", with: " "))
+            }
+            if head == 1 || (!dialogContentRoles.contains(r) && r != "AXStaticText"),
+               let kids = v[I.children] as? [AXUIElement] { queue.append(contentsOf: kids) }
+        }
+        var title = (attr(el, "AXTitle").flatMap(asString) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { words.removeAll { $0 == title } } // (a title bar can list it as words too)
+        // An alert or sheet has no title of its own: its first line (the bold question) stands in. The
+        // text keeps every line, so it reads whole on its own.
+        if title.isEmpty, let first = words.first { title = first }
+        let text = words.joined(separator: " ")
+        guard !title.isEmpty || !text.isEmpty else { return nil }
+        return ["title": clip80(title, 120), "text": clip80(text, dialogTextMax)]
+    }
+
+    /// A dialog that holds the keyboard focus: from the focused control up through its parents.
+    private static func focusedDialog(_ app: AXUIElement) -> AXUIElement? {
+        var next = attr(app, "AXFocusedUIElement").flatMap(asElement)
+        for _ in 0..<30 {
+            guard let el = next else { return nil }
+            let r = role(el)
+            if r == "AXSheet" { return el }
+            if r == "AXGroup" || r == "AXWindow", dialogSubroles.contains(attr(el, "AXSubrole").flatMap(asString) ?? "") { return el }
+            if r == "AXWindow" || r == "AXApplication" { return nil }
+            next = attr(el, "AXParent").flatMap(asElement)
+        }
+        return nil
+    }
+
+    /// A small window holding only words, buttons, an icon and check boxes, with at least one line of
+    /// words and one button besides the window's own: an alert, whatever subrole its app gave it.
+    /// (Ordinary windows hold toolbars, scroll areas, groups or fields, so they never match.)
+    static func looksLikeAlert(_ win: AXUIElement) -> Bool {
+        guard let f = frame(attr(win, "AXPosition"), attr(win, "AXSize")), f.width <= 720, f.height <= 520 else { return false }
+        let windowButtons: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"]
+        var words = false, buttons = false
+        for k in children(win) {
+            switch role(k) {
+            case "AXStaticText": if !title(k).isEmpty { words = true }
+            case "AXButton": if !windowButtons.contains(attr(k, "AXSubrole").flatMap(asString) ?? "") { buttons = true }
+            case "AXImage", "AXCheckBox": break
+            default: return false
+            }
+        }
+        return words && buttons
     }
 
     /// Write text straight into a field. Throws (so the caller falls back to click and
