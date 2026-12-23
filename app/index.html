@@ -253,6 +253,8 @@
 </details>
 <details id="memory" class="muted" style="margin-top:6px"><summary>Remembered tasks</summary><p class="hint">Tasks that went cleanly run again from memory, with no model and in a fraction of the time. Also by voice: "what do you remember?", "forget open the chart", "rename remembered task open the chart to chart please".</p>
 <div id="memlist"></div>
+<label style="display:block;margin-top:6px" title="Per app, Tact notes which shortcuts, menu commands and clicks worked (never what you type or anyone's name) and uses that with whichever AI plans; a way that always works runs at once, still asking first where it should. Kept in ~/.antdrive/learned.json."><input type="checkbox" id="learnon" checked> Learn what works in each app</label>
+<button id="learnforget" style="margin-top:4px" title="Empties ~/.antdrive/learned.json">Forget what Tact learned</button> <span id="learnmsg"></span>
 </details>
 <details id="agents" class="muted" style="margin-top:6px"><summary>Other AI apps on this Mac</summary><p class="hint">Let Claude Code and other AI apps on this Mac hand Tact a task. You still approve each one.</p>
 <label style="display:block;margin-top:4px" title="Claude Code, Claude Desktop and other MCP clients on this Mac can send Tact a task. Only this Mac (127.0.0.1), only with the key file; they can't approve anything."><input type="checkbox" id="mcpon"> Let AI agents on this Mac send me tasks</label>
@@ -1692,6 +1694,7 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
     `\n\n${describeObservation(obs, !!imageBlob && !imageNote)}${imageNote ? `\n${imageNote}` : ""}` + pointerNote(task, obs, pointer, !!imageBlob && !imageNote) + spotsNote(obs) +
     (imageBlob ? `\nWhen you click by "coordinate", add "label":"<the name of what you click>", so the place is remembered for next time.` : "") +
     (memoryNote(task, obs) ? `\n${memoryNote(task, obs)}` : "") +
+    (learnNote(task, obs) ? `\n${learnNote(task, obs)}` : "") + // (the same for every model: see learnNote)
     (menuNote(obs) && !(extWouldPlan(!!imageBlob) && !EXT_TRUST()) ? `\n${menuNote(obs)}` : "") + // (those plans' menu steps would all ask)
     (obs.image?.crop === "window" && imageBlob && !imageNote ? `\nThe screenshot shows this app's window only (plus any open menu), not the whole screen.` : "") +
     (film.length ? `\nImages: the first ${film.length} ${film.length === 1 ? "is an earlier moment" : "are earlier moments"} of the whole screen, small, oldest first (${film.map((f) => (f.ago / 1000).toFixed(1) + " s").join(", ")} ago), so you can see what just moved. The LAST image is the screen now; "coordinate" means the last image only.` : "") +
@@ -2730,6 +2733,277 @@ function memoryNote(task, obs) {
     `${list.map(([, mac]) => JSON.stringify(mac.task)).join(" · ")}. Use one only when it is exactly a part of this request; then plan the rest.`;
 }
 
+// ---- what works in each app (learned on this Mac, whichever model plans)
+// After each step and task Tact notes, per app (bundle id): what the request was for (its intent, a few
+// words with nothing personal), the way it was done (a shortcut, a menu path, a click on a control by its
+// role and a plain name, an AXPress or a real click), whether it worked (its check or the done-check
+// passed, no second plan) and how long it took. Kept small in ~/.antdrive/learned.json:
+//   { "v": 1, "apps": { "<bundle id>": { "app": "Example Editor", "at": <ms>,
+//       "intents": { "show outline": { "at": <ms>, "methods": { "key cmd+alt+o": { "steps": [{"action":"key","text":"cmd+alt+o"}],
+//                    "risk": "none", "ok": 5, "fail": 0, "last": "11111", "ms": 140, "at": <ms> } } } },
+//       "pre":    { "key cmd+f": { "step": {"action":"left_click","el":{"role":"TextArea","label":"Note body"}}, "n": 1, "at": <ms> } },
+//       "clicks": { "Button \"Refresh\"": { "ax": [0, 1], "click": [1, 0], "settle": 220, "n": 2, "at": <ms> } } } } }
+// Used three ways, the same whatever model plans (Claude in the app, a key of the user's own, DeepSeek, a
+// local model): a short "What worked before in <App>" section in every plan's prompt; a way that won
+// clearly runs at once as a learned skill, with no model call (its steps still go through stepRisk and
+// ask first like any step); and a step that needed another first (a field focused, the app in front) gets
+// it added, and a control where AXPress did nothing gets a real click (prefer_click) and its settle time.
+// Never kept: typed text, field values, names that look personal (a capitalised name, words shown on
+// screen as content, menuPersonal, maskSecrets), anything in private mode, an always-hidden app or Tact.
+// A file that is missing or can't be read is ignored. (The owner's idea; written anew.)
+const LEARNED = `${HOME}/.antdrive/learned.json`;
+const LEARN_INTENTS = 200, LEARN_APPS = 150, LEARN_CLICKS = 100, LEARN_PRE = 50, LEARN_METHODS = 4;
+// A clear winner: at least 5 successes, at least 90% of its tries, at most 1 miss in its last 5.
+const SKILL_MIN_OK = 5, SKILL_RATE = 0.9;
+// (Every table has no prototype, so no name read from the screen or the file, such as "constructor", can reach one.)
+const dict = () => Object.create(null);
+let learned = { v: 1, apps: dict() }, learnDirty = false;
+const LEARN_ON = () => prefs.learnWhat !== false && !prefs.privateOn && !selfTest.running && !testRun;
+let learnSaving = Promise.resolve();
+function saveLearned() {
+  const text = JSON.stringify(learned);
+  learnSaving = learnSaving.then(() => desktop.fs.mkdir(`${HOME}/.antdrive`, { recursive: true }).catch(() => {}))
+    .then(() => desktop.fs.writeFile(LEARNED, text, "utf8")).catch(() => {});
+  return learnSaving;
+}
+function forgetLearned() { learned = { v: 1, apps: dict() }; return saveLearned(); }
+// Words of ordinary controls and commands. A name made of these alone is kept as it is; any other name
+// (a person, a file, a chat) is never kept, only the control's role.
+const UI_WORDS = new Set(("new tab tabs window windows file files folder document page pages note notes body message messages mail reply forward send save open close " +
+  "quit cancel ok okay done next back previous continue finish start stop pause play resume skip repeat shuffle search find replace edit copy cut paste " +
+  "undo redo delete remove trash archive move share export import print download upload add create compose attach insert format bold italic underline " +
+  "strikethrough font size color colour text style align left right center centre up down top bottom home menu settings preferences options view show hide " +
+  "zoom in out actual fit full screen sidebar toolbar panel bar list grid sort filter refresh reload more less yes no apply submit sign log login logout " +
+  "help about info details select all none clear reset rename duplicate calendar event events day week month year today tomorrow reminder reminders alarm " +
+  "timer clock photo photos image images picture pictures video videos music song songs album playlist volume mute unmute sound camera map directions bookmark " +
+  "bookmarks private address link go backward comment comments like follow subscribe cart checkout buy order pay and to the of a an for with from on off " +
+  "enable disable toggle switch expand collapse dark light mode theme layer layers tool tools brush pen pencil eraser shape line rectangle circle chart " +
+  "candles indicator indicators draw drawing table row column cell sheet slide slides spreadsheet task tasks todo inbox drafts draft sent spam junk flag " +
+  "flagged star starred pin pinned unread read mark as outline sections section header footer heading title field box button input minimize " +
+  "maximize fullscreen tile split pane panes bigger smaller larger lower higher first last end blank empty turn set change pick choose enter exit leave " +
+  "scroll click press tap focus jump navigate return escape tab space this that it my me current selected selection word words paragraph " +
+  "updated saved sent deleted opened closed loaded copied moved archived added removed shown hidden finished ready complete changed").split(" ").filter((w) => /^[a-z]+$/.test(w)));
+const wordsOf = (s) => String(s ?? "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
+// The words of an app's own menus (learned menus, already without the user's things): also the app's words.
+const menuWords = (b) => new Set((menuBook.get(b)?.items ?? []).flat().flatMap(wordsOf));
+const plainText = (s, max = 40) => typeof s === "string" && !!s.trim() && s.length <= max && !/[@\d]/.test(s) && !MENU_PERSONAL.test(s) && maskSecrets(s) === s;
+const plainName = (label, extra = null) => { const w = wordsOf(label); return plainText(label) && w.length >= 1 && w.length <= 4 && w.every((x) => UI_WORDS.has(x) || !!extra?.has(x)); };
+// Roles whose click is pressed through accessibility first (the helper's Hands.pressable), and the
+// controls whose names are the app's own rather than the user's content.
+const AX_ROLES = new Set(["Button", "Link", "CheckBox", "RadioButton", "PopUpButton", "MenuItem", "MenuButton", "MenuBarItem", "Tab", "DisclosureTriangle", "Switch", "Toggle", "SegmentedControl", "ColorWell", "Incrementor"]);
+const FOCUS_ROLES = new Set(["TextField", "TextArea", "SearchField", "ComboBox"]);
+const UI_ROLES = new Set([...AX_ROLES, ...FOCUS_ROLES, "Slider", "ScrollBar", "Toolbar", "Menu", "MenuBar", "TabGroup", "Stepper"]);
+const roleOfEl = (e) => String(e?.role ?? "").replace(/^AX/, "");
+const learnApp = (obs) => { const app = obs?.app; return app?.bundle_id && !app.private && !app.own && /^[\w.-]{1,120}$/.test(String(app.bundle_id)) ? { b: String(app.bundle_id), name: String(app.name ?? "").slice(0, 60) } : null; };
+// The intent of a request: its words without fillers and little words, and without a leading "open",
+// "make" or "go to". Every word must be an ordinary command word or a word of the app's own menus; a
+// request that names anything else (a person, a file, a chat), or a number, a quote or an address, is
+// not learned at all.
+const INTENT_VERB = /^(?:open|make|create|start|get|do|bring up|pull up|go to|give me)\s+/;
+function intentOf(task, obs) {
+  const line = String(task ?? "").split("\n")[0].trim().replace(/[.!?]+$/, "").replace(LEAD_IN, "");
+  if (!line || line.length > 80 || NO_KEEP_RE.test(line) || /["“”‘’`@\d/\\:]|\bwww\b|\.(com|org|net|io)\b/i.test(line)) return null;
+  const b = learnApp(obs)?.b, appWords = new Set(wordsOf(obs?.app?.name)), mw = b ? menuWords(b) : new Set();
+  const ws = looseKey(macroKey(line)).replace(INTENT_VERB, "").split(" ").filter((w) => w && !appWords.has(w) && w !== "app");
+  if (!ws.length || ws.length > 6 || !ws.every((w) => UI_WORDS.has(w) || mw.has(w))) return null;
+  const k = ws.join(" ");
+  return maskSecrets(k) === k && !MENU_PERSONAL.test(k) ? k : null;
+}
+// The way a step was done: a key that names it, and the step itself when it can be run again with
+// nothing personal in it (else step null: counted, never kept). A check is kept only in plain words.
+function learnStepOf(a, el, check = null, b = null) {
+  const act = String(a?.action ?? ""), mw = b ? menuWords(b) : null;
+  const chk = check != null && plainName(String(check), mw) ? { check: String(check) } : {};
+  if (act === "key") { const k = normKey(String(a.text ?? "").trim()); return /^[\w+=\-[\];',./`]{1,30}$/.test(k) ? { key: `key ${k}`, step: { action: "key", text: k, ...chk } } : { key: "key", step: null }; }
+  if (act === "menu") {
+    const p = menuPath(a), known = b && menuBook.get(b)?.items?.some((q) => q.join(" > ") === p.join(" > "));
+    if (!known || p.length < 2 || MENU_SKIP_TOP.test(p[0]) || menuPersonal(p) || p.some((s) => /recent/i.test(s) || s.length > 60 || maskSecrets(s) !== s)) return { key: "menu", step: null };
+    return { key: `menu ${p.join(" > ")}`, step: { action: "menu", path: p.join(" > "), ...chk } };
+  }
+  if (/click$/.test(act)) {
+    if (!el) return { key: `${act.replace(/_/g, " ")} at a spot`, step: null };
+    const role = roleOfEl(el), named = plainName(el.label, mw);
+    const key = `${act.replace(/_/g, " ")} ${role}${named ? ` "${el.label}"` : ""}`;
+    return { key, step: named && !a.text && /^[A-Za-z]{2,30}$/.test(role) ? { action: act, el: { role, label: String(el.label) }, ...chk } : null };
+  }
+  if (["type", "fill", "set_value", "select", "paste_text"].includes(act)) return { key: "typing", step: null };
+  if (act === "open_app" && plainText(a.name)) return { key: `open ${a.name}`, step: { action: "open_app", name: a.name } };
+  if (act === "scroll") { const d = String(a.direction ?? a.scroll_direction ?? "down"); return /^(up|down|left|right)$/.test(d) ? { key: `scroll ${d}`, step: { action: "scroll", direction: d, ...chk } } : { key: "scroll", step: null }; }
+  return { key: act.replace(/_/g, " "), step: null };
+}
+const methodWords = (steps) => steps.map((s) => s.action === "key" ? `key ${s.text}` : s.action === "menu" ? `menu ${s.path}` : s.action === "open_app" ? `open ${s.name}`
+  : s.action === "scroll" ? `scroll ${s.direction}` : s.el ? `${s.action.replace(/_/g, " ")} ${s.el.role}${s.el.label ? ` "${s.el.label}"` : ""}` : s.action).join(", then ");
+// The file comes from disk: rebuilt through the same rules it was written by, anything else dropped.
+function cleanStep(s) {
+  if (!s || typeof s !== "object") return null;
+  const chk = s.check != null && plainText(s.check) && wordsOf(s.check).length <= 4 ? { check: s.check } : {};
+  if (s.action === "key" && typeof s.text === "string" && /^[\w+=\-[\];',./`]{1,30}$/.test(s.text)) return { action: "key", text: s.text, ...chk };
+  if (s.action === "menu" && typeof s.path === "string") { const p = menuPath(s); return p.length >= 2 && p.length <= 6 && p.every((x) => x.length <= 60 && maskSecrets(x) === x) && !menuPersonal(p) ? { action: "menu", path: p.join(" > "), ...chk } : null; }
+  if (/^(left|right|double)_click$/.test(s.action) && /^[A-Za-z]{2,30}$/.test(String(s.el?.role ?? "")) && plainText(s.el?.label) && wordsOf(s.el.label).length <= 4) return { action: s.action, el: { role: s.el.role, label: s.el.label }, ...chk };
+  if (s.action === "open_app" && plainText(s.name)) return { action: "open_app", name: s.name };
+  if (s.action === "scroll" && /^(up|down|left|right)$/.test(String(s.direction))) return { action: "scroll", direction: s.direction, ...(Number.isInteger(s.scroll_amount) && s.scroll_amount > 0 && s.scroll_amount <= 30 ? { scroll_amount: s.scroll_amount } : {}), ...chk };
+  return null;
+}
+const RISKS = new Set(["none", "shown", "other", "send", "delete", "purchase", "account", "submit"]);
+const lcount = (v) => Number.isInteger(v) && v >= 0 ? Math.min(v, 1e6) : 0;
+const lpair = (p) => Array.isArray(p) && p.length === 2 ? [lcount(p[0]), lcount(p[1])] : [0, 0];
+function cleanLearned(raw) {
+  const out = { v: 1, apps: dict() };
+  let j; try { j = JSON.parse(String(raw)); } catch { return out; }
+  if (!j || j.v !== 1 || !j.apps || typeof j.apps !== "object" || Array.isArray(j.apps)) return out;
+  for (const [b, r] of Object.entries(j.apps).slice(0, LEARN_APPS)) {
+    if (!/^[\w.-]{1,120}$/.test(b) || !r || typeof r !== "object") continue;
+    const app = { app: plainText(r.app, 60) ? r.app : "", at: lcount(r.at), intents: dict(), pre: dict(), clicks: dict() };
+    for (const [k, it] of Object.entries(r.intents ?? {}).slice(0, LEARN_INTENTS)) {
+      if (!/^[a-z]+( [a-z]+){0,5}$/.test(k) || MENU_PERSONAL.test(k) || !it?.methods || typeof it.methods !== "object") continue;
+      const methods = dict();
+      for (const me of Object.values(it.methods).slice(0, LEARN_METHODS)) {
+        const steps = Array.isArray(me?.steps) && me.steps.length <= 4 ? me.steps.map(cleanStep) : [];
+        if (!steps.length || steps.some((s) => !s)) continue;
+        methods[methodWords(steps)] = { steps, risk: RISKS.has(me.risk) ? me.risk : "other", ok: lcount(me.ok), fail: lcount(me.fail), last: /^[01]{0,5}$/.test(String(me.last ?? "")) ? String(me.last ?? "") : "", ms: lcount(me.ms), at: lcount(me.at) };
+      }
+      if (Object.keys(methods).length) app.intents[k] = { at: lcount(it.at), methods };
+    }
+    for (const [k, p] of Object.entries(r.pre ?? {}).slice(0, LEARN_PRE)) { const st = cleanStep(p?.step); if (typeof k === "string" && k.length <= 80 && preEligible(st) && lcount(p.n)) app.pre[k] = { step: st, n: lcount(p.n), at: lcount(p.at) }; }
+    for (const [k, c] of Object.entries(r.clicks ?? {}).slice(0, LEARN_CLICKS)) if (/^[A-Za-z]{2,30}( "[^"@\d]{1,40}")?$/.test(k) && c && typeof c === "object") app.clicks[k] = { ax: lpair(c.ax), click: lpair(c.click), settle: Math.min(lcount(c.settle), 5000), n: lcount(c.n), at: lcount(c.at) };
+    out.apps[b] = app;
+  }
+  return out;
+}
+function appRec(b, name, make = false) {
+  const apps = learned.apps;
+  let r = apps[b];
+  if (!r) {
+    if (!make) return null;
+    r = apps[b] = { app: name, at: Date.now(), intents: dict(), pre: dict(), clicks: dict() };
+    capKeys(apps, LEARN_APPS);
+  }
+  if (make) { r.at = Date.now(); if (name) r.app = name; }
+  return r;
+}
+const capKeys = (o, n, by = (v) => v?.at ?? 0) => { const ks = Object.keys(o); if (ks.length > n) ks.sort((x, y) => by(o[x]) - by(o[y])).slice(0, ks.length - n).forEach((k) => delete o[k]); };
+// One more outcome for a way of doing an intent.
+function learnOutcome(app, intent, steps, ok, { risk = "none", ms = 0 } = {}) {
+  if (!app || !intent || !steps?.length) return;
+  learnDirty = true;
+  const r = appRec(app.b, app.name, true), it = (r.intents[intent] ??= { methods: dict() });
+  it.at = Date.now();
+  const key = methodWords(steps);
+  const me = (it.methods[key] ??= { steps, risk: "none", ok: 0, fail: 0, last: "", ms: 0 });
+  me.steps = steps; me.at = Date.now();
+  if (risk && risk !== "none" && RISKS.has(risk)) me.risk = risk; // (asked about once, asked about every time)
+  if (ok) me.ok++; else me.fail++;
+  me.last = (me.last + (ok ? "1" : "0")).slice(-5);
+  if (ok && ms > 0) me.ms = Math.round(me.ms ? me.ms * 0.7 + ms * 0.3 : ms);
+  capKeys(it.methods, LEARN_METHODS, (v) => v.ok - v.fail);
+  capKeys(r.intents, LEARN_INTENTS);
+}
+// A clear winner for this request in the app in front: { app, intent, key, steps, risk } or null.
+function skillFor(task, obs) {
+  try {
+    const app = learnApp(obs);
+    if (!LEARN_ON() || !app) return null;
+    const intent = intentOf(task, obs), it = intent ? appRec(app.b)?.intents[intent] : null;
+    if (!it) return null;
+    const share = (me) => me.ok / Math.max(1, me.ok + me.fail);
+    // (only a way whose last step has a check: without one a skill couldn't tell it worked, and a toggle
+    // reported as "didn't work" would be pressed a second time by the plan after it)
+    const wins = Object.entries(it.methods).filter(([, me]) => me.steps.at(-1)?.check && me.ok >= SKILL_MIN_OK && share(me) >= SKILL_RATE && (me.last.slice(-5).match(/0/g) ?? []).length <= 1)
+      .sort((x, y) => share(y[1]) - share(x[1]) || y[1].ok - x[1].ok);
+    if (!wins.length) return null;
+    const [key, me] = wins[0];
+    // (as a remembered task: its first named control must be on screen now)
+    const first = me.steps.find((s) => s.el);
+    if (first && !obs.elements.some((e) => roleOfEl(e) === first.el.role && e.label === first.el.label && !e.disabled)) return null;
+    return { app, intent, key, steps: me.steps.map((s) => ({ ...s })), risk: me.risk };
+  } catch { return null; }
+}
+// Clicks: per app and role (and a plain name), did AXPress do it, or did it take a real click, and how
+// long the screen took to settle after it. A role on its own needs more to go on than a named control.
+const clickKeys = (el) => { const role = roleOfEl(el); return plainName(el?.label) ? [`${role} "${el.label}"`, role] : [role]; };
+const lrate = (p) => p[0] + p[1] ? p[0] / (p[0] + p[1]) : 0;
+function clickHint(app, el) {
+  const r = app && el ? appRec(app.b) : null;
+  if (!r) return {};
+  for (const k of clickKeys(el)) {
+    const c = r.clicks[k], need = k.includes('"') ? 1 : 2;
+    if (!c || !c.n) continue;
+    return { prefer: c.click[0] >= need && c.ax[1] >= need && lrate(c.click) > lrate(c.ax), settle: c.n >= 3 && c.settle ? c.settle : 0 };
+  }
+  return {};
+}
+function learnClick(app, el, via, ok, settle) {
+  if (!app || !el || !AX_ROLES.has(roleOfEl(el)) || !["ax", "click"].includes(via)) return; // (no report of the way: an older helper, Windows)
+  learnDirty = true;
+  const r = appRec(app.b, app.name, true);
+  for (const k of clickKeys(el)) {
+    const c = (r.clicks[k] ??= { ax: [0, 0], click: [0, 0], settle: 0, n: 0 });
+    c[via][ok ? 0 : 1]++; c.n++; c.at = Date.now();
+    if (ok && Number.isFinite(settle) && settle >= 0) c.settle = Math.round(c.settle ? c.settle * 0.7 + settle * 0.3 : settle);
+  }
+  capKeys(r.clicks, LEARN_CLICKS);
+}
+// Prerequisites: a step that only worked once another was done first (a field focused, the app in front,
+// a menu open). Only these kinds are ever added by themselves.
+const preEligible = (s) => !!s && (s.action === "open_app" || (s.action === "left_click" && !!s.el && (FOCUS_ROLES.has(s.el.role) || ["MenuButton", "MenuBarItem", "PopUpButton", "Tab"].includes(s.el.role))));
+function learnPre(app, key, step, good) {
+  if (!app || !key) return;
+  learnDirty = true;
+  const r = appRec(app.b, app.name, true);
+  if (good) { if (!preEligible(step)) return; const p = (r.pre[key] ??= { step, n: 0 }); p.step = { action: step.action, ...(step.el ? { el: step.el } : {}), ...(step.name ? { name: step.name } : {}) }; p.n++; p.at = Date.now(); capKeys(r.pre, LEARN_PRE); }
+  else if (r.pre[key]) { r.pre[key].n--; if (r.pre[key].n <= 0) delete r.pre[key]; }
+}
+const preFor = (app, key) => { const r = LEARN_ON() && app ? appRec(app.b) : null; return r?.pre[key]?.step ?? null; };
+// The section of the planner's prompt: at most 8 lines, the same text for every model.
+function learnNote(task, obs) {
+  try {
+    const app = learnApp(obs), r = LEARN_ON() && app ? appRec(app.b) : null;
+    if (!r) return "";
+    const tw = new Set(wordsOf(task)), lines = [];
+    const its = Object.entries(r.intents).map(([intent, it]) => {
+      const ms = Object.values(it.methods);
+      const best = ms.filter((me) => me.ok >= 1).sort((x, y) => (y.ok - y.fail) - (x.ok - x.fail))[0];
+      const bad = ms.filter((me) => me.fail >= 1 && !me.ok).sort((x, y) => y.fail - x.fail)[0];
+      return { intent, best, bad, near: intent.split(" ").some((w) => tw.has(w)) ? 1 : 0, uses: ms.reduce((s, me) => s + me.ok + me.fail, 0) };
+    }).filter((x) => x.best || x.bad).sort((x, y) => y.near - x.near || y.uses - x.uses || (x.intent < y.intent ? -1 : 1));
+    for (const x of its.slice(0, 6)) {
+      const parts = [];
+      if (x.best) parts.push(`${methodWords(x.best.steps)} (${x.best.ok}/${x.best.ok + x.best.fail} ok)`);
+      if (x.bad) parts.push(`${methodWords(x.bad.steps)} didn't work (${x.bad.fail}x)`);
+      lines.push(`- ${x.intent}: ${parts.join("; ")}`);
+    }
+    for (const [k, p] of Object.entries(r.pre).sort((x, y) => y[1].n - x[1].n).slice(0, 2)) lines.push(`- ${k} worked only after ${methodWords([p.step])} (Tact adds that first by itself)`);
+    for (const [k, c] of Object.entries(r.clicks).filter(([k]) => k.includes('"')).sort((x, y) => y[1].n - x[1].n).slice(0, 3))
+      if (c.click[0] >= 1 && c.ax[1] >= 1 && lrate(c.click) > lrate(c.ax)) lines.push(`- ${k}: AXPress did nothing (${c.ax[1]}x), a real click works (${c.click[0]}x); Tact clicks it for real by itself`);
+    if (!lines.length) return "";
+    return `What worked before in ${r.app || app.name} (learned on this Mac from earlier tasks, whichever model planned them; use these ways when they fit this request):\n${maskSecretList(lines.slice(0, 8)).join("\n")}`;
+  } catch { return ""; }
+}
+// The task's outcome, at its end (see the agent's run). A planned task, a remembered task or a learned
+// skill that started in an app that can be learned, with no typing in it.
+function learnTask(m, say) {
+  const app = m.learnApp, intent = m.intent;
+  if (!LEARN_ON() || !app || m.noKeep || m.fileRead || m.dry || m.guide || m.tactic || m.corrected) return false;
+  if (/^(Okay, I didn't do that|Stopped|You took over|The screen kept changing)/.test(String(say ?? ""))) return false; // (a no or a stop says nothing about the way)
+  if (m.skill) { learnOutcome(app, m.skill.intent, m.skill.steps, !!m.skill.ok, { risk: m.skill.risk, ms: m.actMs }); return true; }
+  if (m.macroRun) { if (intent && m.macroRun.steps) learnOutcome(app, intent, m.macroRun.steps, m.macroRun.ok, { ms: m.actMs }); return !!intent; }
+  const steps = m.learnSteps ?? [];
+  if (!intent || !steps.length || steps.some((s) => s.key === "typing")) return false;
+  const byPlan = new Map();
+  for (const s of steps) { if (!byPlan.has(s.plan)) byPlan.set(s.plan, []); byPlan.get(s.plan).push(s); }
+  const plans = [...byPlan.values()], first = plans[0], last = plans[plans.length - 1];
+  const keep = (ss) => ss.length >= 1 && ss.length <= 4 && ss.every((s) => s.step) ? ss.map((s) => s.step) : null;
+  const riskOf = (ss) => ss.map((s) => s.risk).find((x) => x && x !== "none") ?? "none";
+  const bad = first.findIndex((s) => !s.ok);
+  if (bad >= 0) { const tried = keep(first.slice(0, bad + 1)); if (tried) learnOutcome(app, intent, tried, false, { risk: riskOf(first) }); }
+  // Worked: the done-check passed, and the plan that did it did everything (earlier plans did nothing that stuck).
+  if (m.learnDone && !m.learnPartial && last.every((s) => s.ok) && plans.slice(0, -1).every((p) => !p[0]?.ok)) { const w = keep(last); if (w) learnOutcome(app, intent, w, true, { risk: riskOf(last), ms: m.actMs }); }
+  return true;
+}
+// Remembered task steps ({do, el, check}) as learned steps, when every one can be kept.
+const macroLearnSteps = (mac, b) => { const ss = (mac?.steps ?? []).map((st) => learnStepOf(st.do, st.el, st.check, b)?.step); return ss.length && ss.length <= 4 && ss.every(Boolean) ? ss : null; };
+learned = cleanLearned(await desktop.fs.readFile(LEARNED, "utf8").catch(() => ""));
+
 // ---- places learned in each app and site
 // A control the accessibility tree doesn't name (chart buttons, canvas tools, images) is found from a
 // picture or from the words read off the pixels. Where it was, in the window, is remembered with its
@@ -3025,6 +3299,9 @@ applyCursor();
 $("keepptr").onchange = (e) => { prefs.keepPointer = e.target.checked; applyCursor(); savePrefs(); };
 $("typeslow").onchange = (e) => { prefs.typeOneByOne = e.target.checked; applyCursor(); savePrefs(); };
 // Tact's own cursor, budding out of the button (Mac helper 0.17.3+; on unless turned off): pushPill's `cursor`.
+$("learnon").checked = prefs.learnWhat !== false;
+$("learnon").onchange = (e) => { prefs.learnWhat = e.target.checked; savePrefs(); };
+$("learnforget").onclick = async () => { await forgetLearned(); $("learnmsg").textContent = "Forgotten."; ui.log("forgot what Tact learned in each app"); };
 $("budcursor").checked = prefs.budCursor !== false;
 $("budcursor").onchange = (e) => { prefs.budCursor = e.target.checked; savePrefs(); pushPill(); };
 $("cursor").onchange = async () => {
@@ -3421,7 +3698,7 @@ and "display": "next" or "main" moves it to another screen. Use it when the user
 out of their way. When they mean a button in an app, act in that app as usual.
 You CAN switch some of your own settings: {"do":{"action":"tact_setting","name":"live view","on":true}}. Only these names:
 "long plans", "screen reading", "window pictures", "live view", "quick start", "wake phrase", "fastest speed", "button hidden",
-"button snapping". "wake phrase" only on and "live view" only off: the other way is the user's own switch. Use it when
+"button snapping", "learning". "wake phrase" only on, "live view" and "learning" only off: the other way is the user's own switch. Use it when
 the user asks for one of them. Never anything else: file access, the Chrome connection, a trusted
 planner and the like are switched only by the user themselves, in Settings or with their own words ("turn on file access").
 You CAN stop listening too, so never say you can't mute or switch yourself off: {"do":{"action":"quiet"}} stops
@@ -3627,6 +3904,8 @@ function tactSetting(name, on) {
   if (PLANNER_SETTINGS.includes(n)) return setLab(n, !!on);
   if (n === "fastest speed" || n === "speed") { setSpeed(on ? "fastest" : "default"); return on ? "Fastest speed on." : "Normal speed."; }
   if (n === "button hidden") { prefs.pillHidden = !!on; savePrefs(); pushPill(); return on ? "My button is hidden: it comes back while I work or ask." : "My button is showing."; }
+  // Learning what works in each app: only OFF (on, it would keep more about what the user does).
+  if (n === "learning" || n === "learn what works") { if (on) return null; prefs.learnWhat = false; savePrefs(); $("learnon").checked = false; return "I've stopped learning what works in each app."; }
   if (n === "button snapping" && PILL_17) { prefs.pillSnap = !!on; savePrefs(); applyA11y(); return on ? "My button snaps to the sides again." : "My button stays wherever you put it."; }
   return null;
 }
@@ -3944,6 +4223,89 @@ const agent = {
     this.planCtrl?.abort();
   },
 
+  // One step's outcome, for what works in this app (see learnTask, learnClick, learnPre).
+  noteStep(m, a, el, obs, check, risk, ok, r) {
+    try {
+      if (!LEARN_ON() || m.noKeep || m.fileRead) return;
+      const app = learnApp(obs ?? lastObs);
+      if (!app) return;
+      const ls = learnStepOf(a, el, check, app.b), res = r?.results?.[0] ?? {};
+      (m.learnSteps ??= []).push({ plan: m.plans, key: ls.key, step: ls.step, ok, risk: risk ?? "none" });
+      if (a.action === "left_click" && el && !target && !prefs.background) { // (in sight only: that is where the hint is used)
+        learnClick(app, el, res.via, ok, res.settle_ms);
+        if (!ok && res.via === "ax") (m.axMissed ??= new Set()).add(`${app.b}|${roleOfEl(el)}|${el.label ?? ""}`); // (tried for real next time in this task)
+      }
+      // A step that failed earlier in this task and works now, right after another step of the same plan:
+      // that one was needed first. A step added first that didn't help is counted against it.
+      const prev = m.learnPrev;
+      m.learnPrev = { plan: m.plans, key: ls.key, ok };
+      if (!ok) { (m.learnFails ??= new Set()).add(ls.key); if (m.preAdded === ls.key) learnPre(app, ls.key, null, false); }
+      else if (m.learnFails?.has(ls.key) && prev?.plan === m.plans && prev.ok && prev.key !== ls.key && prev.step) learnPre(app, ls.key, prev.step, true);
+      if (ok) m.learnPrev.step = ls.step;
+      m.preAdded = null;
+    } catch (e) { console.warn("learning a step", e); }
+  },
+
+  // Before a step that only worked after another one earlier in this app (a field focused, the app in
+  // front, a menu open), that one is done first, unless it is already so or the plan just did it.
+  async addPre(a, obs, m, history = null, planRisk = "none") {
+    try {
+      if (!LEARN_ON()) return;
+      const o0 = obs ?? lastObs, app = learnApp(o0);
+      if (!app) return;
+      // Never ahead of a step that will be refused or asked about: nothing is done before the user's OK.
+      if (stepRefusal(a, o0, m?.openedApp, this.fromAgent ? "" : this.task) || stepRisk(a, o0, planRisk, m?.fileText ? "" : this.task, { opened: m?.openedApp, prev: m?.prevAct })) return;
+      const el = a.element ? o0?.elements.find((e) => e.id === a.element) : null;
+      const key = learnStepOf(a, el, null, app.b).key, pre = preFor(app, key);
+      if (!pre || (m.learnPrev?.plan === m.plans && m.learnPrev.ok && m.learnPrev.key === learnStepOf(pre, pre.el, null, app.b).key)) return;
+      const o = await observe({ image: false });
+      if (learnApp(o)?.b !== app.b) return;
+      const step = { action: pre.action };
+      if (pre.action === "open_app") { if (o.app?.name === pre.name) return; step.name = pre.name; }
+      else {
+        if (FOCUS_ROLES.has(pre.el.role) && o.elements.some((e) => e.focused && FOCUS_ROLES.has(roleOfEl(e)))) return; // (a field has the keys already)
+        const els = o.elements.filter((e) => roleOfEl(e) === pre.el.role && e.label === pre.el.label && !e.disabled);
+        if (els.length !== 1) return;
+        step.element = els[0].id;
+      }
+      const r = await this.runAction(step, o, planRisk, m); // (at the plan's own risk: it asks where the plan's steps would)
+      if (!r.results?.[0]?.ok) return;
+      m.preAdded = key; m.preAdds = (m.preAdds ?? 0) + 1;
+      history?.push(`- ${maskSecrets(describeStep(step, o))} ok (done first by Tact: "${key}" worked only after it before in this app)`);
+      ui.log(`learned in this app: ${methodWords([pre])} first, then ${key}`);
+      await helper.once("screen_settled", 300);
+    } catch (e) { if (e instanceof StopTask) throw e; console.warn("learned step first", e); }
+  },
+
+  // Runs a learned skill (see skillFor). Like replay: true when every step went through and its check
+  // showed, "said" when the user spoke over it, false otherwise.
+  async skillRun(sk, m, did = []) {
+    const no = () => (this.inbox.length || this.planCtrl?.signal.aborted ? "said" : false);
+    for (const st of sk.steps) {
+      if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
+      if (this.inbox.length) return "said";
+      const a = { ...st }; delete a.el; delete a.check;
+      if (st.el) {
+        const o = await observe({ image: false });
+        const hit = o.elements.find((e) => roleOfEl(e) === st.el.role && e.label === st.el.label && !e.disabled);
+        if (!hit) return false;
+        a.element = hit.id;
+      }
+      // As strict as when it was planned: the plan's own risk, and at least "other" for a step that could
+      // close, delete or send (stepRisk asks first for those, as for any step).
+      const risky = RISKY_STEP(a) || (st.el && RISKY_LABEL.test(st.el.label)) || (a.action === "menu" && RISKY_LABEL.test(String(a.path)));
+      const planRisk = sk.risk && sk.risk !== "none" ? sk.risk : risky ? "other" : "none";
+      await this.addPre(a, lastObs, m, did, planRisk);
+      const line = maskSecrets(describeStep(a, lastObs));
+      const r = await this.runAction(a, lastObs, planRisk, m);
+      if (!r.results?.[0]?.ok) return r.results?.[0]?.said ? "said" : no();
+      did.push(line);
+      if (st.check) { if (!(await this.waitCheck(st.check, a))) return no(); }
+      else await helper.once("screen_settled", 400); // (a step on the way; the last one always has its check: see skillFor)
+    }
+    return this.inbox.length ? "said" : true;
+  },
+
   // Replays a remembered task. Returns true when every step and check went through, "said" when the
   // user spoke over it (a correction is in the inbox: plan from here with it; it says nothing about
   // whether the remembered task fits), false when it didn't fit. `did` gets a line per step done.
@@ -3983,7 +4345,9 @@ const agent = {
       }
       const before = lastObs?.app?.name ?? "", prev = m.prevAct, el = a.element ? lastObs?.elements.find((e) => e.id === a.element) : null;
       const line = maskSecrets(describeStep(a, lastObs)); // (screen words: they go to the next plan)
-      const r = await this.runAction(a, lastObs, macro.shown || macro.adapted || st.unjudged ? "shown" : "none", m);
+      const replayRisk = macro.shown || macro.adapted || st.unjudged ? "shown" : "none";
+      await this.addPre(a, lastObs, m, did, replayRisk); // (a step that needed another first in this app: see addPre)
+      const r = await this.runAction(a, lastObs, replayRisk, m);
       if (!r.results?.[0]?.ok) return r.results?.[0]?.said ? "said" : no();
       did.push(line);
       const front = frontWatch(before, opensSomething(a, el, before) || (!!prev && opensSomething(prev, null, before)), m.openedApp);
@@ -4299,8 +4663,19 @@ const agent = {
       if (m.typedTexts.has(a.text)) sendAct = { ...bound, one_by_one: true };
       m.typedTexts.add(a.text);
     }
+    // Learned in this app: a control where AXPress did nothing (before, or already in this task) gets a
+    // real click (prefer_click, helper 0.17.9+), and the screen gets the settle time it took after it.
+    let settleHint = 0;
+    if (a.action === "left_click" && a.element && !a.text && LEARN_ON() && !target && !prefs.background) try {
+      const el = planObs?.elements.find((e) => e.id === a.element), app = learnApp(planObs);
+      if (el && app) {
+        const h = clickHint(app, el);
+        if (h.prefer || m?.axMissed?.has(`${app.b}|${roleOfEl(el)}|${el.label ?? ""}`)) { sendAct = { ...sendAct, prefer_click: true }; if (m) m.realClicks = (m.realClicks ?? 0) + 1; }
+        if (h.settle) settleHint = Math.min(600, h.settle);
+      }
+    } catch {}
     const t0 = now();
-    const r = await helper.call("act", { actions: [sendAct], settle_ms: FAST() ? 40 : 120, background: !!prefs.background && !target, fast: FAST() && !prefs.background,
+    const r = await helper.call("act", { actions: [sendAct], settle_ms: Math.max(FAST() ? 40 : 120, settleHint), background: !!prefs.background && !target, fast: FAST() && !prefs.background,
       ...(target ? { target_pid: target.pid } : {}) });
     // Out of sight, opening an app or a page changes which app the task works in.
     if (target && r.results?.[0]?.ok && ["open_app", "open_url"].includes(a.action)) await this.pin(true);
@@ -4536,6 +4911,8 @@ const agent = {
       // The task's first look, before anything was done: the plan's own proof of done must not
       // already be true on it (see judgeExpect).
       const firstLook = obs;
+      // What works in this app (see learnTask): the app the task starts in, and what the request is for.
+      try { m.learnApp = learnApp(obs); m.intent = m.learnApp && LEARN_ON() ? intentOf(task, obs) : null; } catch { m.learnApp = m.intent = null; }
       const startApp = obs.app?.name ?? null;
       this.firstApp = startApp; this.firstKey = imgKey(obs); this.startWin = obs.window?.title ?? "";
       // A task the user showed once also answers to "do <its name>", "<its name> again", "... for me".
@@ -4560,9 +4937,30 @@ const agent = {
         const done = await this.replay(macro, m, did).catch((e) => { if (e instanceof StopTask) throw e; return false; });
         const orig = macros[recalled.key];
         if (done === "said") { interrupted = true; m.macro = false; history.push(saidOver("the remembered task", did)); }
-        else if (done) { say = macro.say || "Done."; if (orig) { orig.uses = (orig.uses ?? 0) + 1; orig.stale = 0; } saveMacros(); }
-        else { if (orig && !recalled.adapted) { orig.stale = (orig.stale ?? 0) + 1; if (orig.stale >= 2 && !orig.shown) delete macros[recalled.key]; } saveMacros();
+        else if (done) { say = macro.say || "Done."; if (orig) { orig.uses = (orig.uses ?? 0) + 1; orig.stale = 0; } saveMacros(); if (!macro.shown && !recalled.adapted) try { m.macroRun = { ok: true, steps: macroLearnSteps(macro, m.learnApp?.b) }; } catch {} }
+        else { if (!macro.shown && !recalled.adapted && m.intent && LEARN_ON() && !m.noKeep) try { const ls = macroLearnSteps(macro, m.learnApp?.b); if (ls) learnOutcome(m.learnApp, m.intent, ls, false); } catch {}
+          if (orig && !recalled.adapted) { orig.stale = (orig.stale ?? 0) + 1; if (orig.stale >= 2 && !orig.shown) delete macros[recalled.key]; } saveMacros();
           ui.log("replay didn't match the screen; planning instead"); history.push("- A remembered shortcut didn't fit the screen; plan from here."); m.macro = false; }
+        obs = await observe({ image: false });
+      }
+
+      // A learned skill: this request's intent, in this app, was done the same way cleanly again and again
+      // (whichever model planned it), so its steps run now with no model. Each still goes through stepRisk
+      // and asks first like any step; a miss is counted and planning takes over from where it stopped.
+      const skill = !say && !m.macro && !m.tactic && !interrupted && !isShown && !m.noKeep && !selfTest.running ? skillFor(task, obs) : null;
+      if (skill) {
+        m.skill = { intent: skill.intent, steps: skill.steps, risk: skill.risk, ok: false };
+        ui.status(`The way that worked before: ${methodWords(skill.steps).slice(0, 60)}…`);
+        const did = [];
+        const done = await this.skillRun(skill, m, did).catch((e) => { if (e instanceof StopTask) throw e; return false; });
+        if (done === "said") { interrupted = true; m.skill = null; history.push(saidOver("the way learned in this app", did)); }
+        else if (done) { m.skill.ok = true; say = `Done: ${skill.intent}.`; ui.log(`learned skill, no model: ${skill.intent} (${methodWords(skill.steps)})`); }
+        else {
+          try { if (!this.ctrl.signal.aborted) learnOutcome(m.learnApp, skill.intent, skill.steps, false, { risk: skill.risk }); } catch {}
+          m.skill = null; if (did.length) m.learnPartial = true;
+          ui.log("the way learned in this app didn't work this time; planning instead");
+          history.push(`- The way that worked before in this app (${methodWords(skill.steps)}) didn't work this time${did.length ? `; already done: ${did.join("; ")}` : ""}. Plan from here.`);
+        }
         obs = await observe({ image: false });
       }
 
@@ -4644,7 +5042,7 @@ const agent = {
           const extra = this.inbox.splice(0);
           task = `${task}\nThe user added while you were working (this wins over the original): ${extra.map((t) => JSON.stringify(t)).join(" then ")}`;
           history.push(`User said: ${extra.join(" / ")}`);
-          this.task = task;
+          this.task = task; m.corrected = true; // (not learned: the request changed part way)
         }
         this.planCtrl = new AbortController();
         const planSignal = AbortSignal.any([this.ctrl.signal, this.planCtrl.signal]);
@@ -4734,8 +5132,9 @@ const agent = {
             await helper.once("screen_settled", 300, planSignal);
             o = await checkLook(pc.check, planObs);
           }
-          if (checkPasses(pc.check, o)) return true;
+          if (checkPasses(pc.check, o)) { pc.learn?.(true); return true; }
           if (planSignal.aborted) return false; // the user spoke: the new plan decides (not a "not found")
+          pc.learn?.(false);
           checkMiss = { changed: !!switched || o.elements_hash !== planObs.elements_hash };
           failed = `after step ${pc.n} (${pc.a.action} ${pc.label || pc.a.text || ""}) expected "${pc.check}" but it is not on screen`;
           failSig = { a: pc.a, what: pc.label || pc.a.text || "", kind: `check ${pc.check}` };
@@ -4792,7 +5191,7 @@ const agent = {
           if (a.action === "tact_setting") {
             const said = tactSetting(a.name, a.on);
             await logAction({ tact_setting: String(a.name ?? "").slice(0, 40), on: !!a.on, ok: !!said });
-            if (!said) { failed = `step ${n} tact_setting: "${String(a.name ?? "").slice(0, 40)}" isn't one Tact may switch itself`; history.push(`- tact_setting FAILED: only ${PLANNER_SETTINGS.join(", ")}, fastest speed, button hidden, button snapping`); return; }
+            if (!said) { failed = `step ${n} tact_setting: "${String(a.name ?? "").slice(0, 40)}" isn't one Tact may switch itself`; history.push(`- tact_setting FAILED: only ${PLANNER_SETTINGS.join(", ")}, fastest speed, button hidden, button snapping, learning (off only)`); return; }
             m.steps++; if (m.firstActionAt == null) m.firstActionAt = now() - m.start;
             trace.push({ do: a }); history.push(`- tact_setting ok: ${said}`); lookSaid.push(said); return;
           }
@@ -4887,14 +5286,18 @@ const agent = {
           const planRisk = ((planByExt && !EXT_TRUST()) || m.fileText) && (!header.risk || header.risk === "none") ? "shown" : header.risk;
           // The app in front before the step, for its check: another app coming to the front after a
           // step that opened nothing ends the wait early (see frontWatch).
+          // Learned in this app: a step that only worked after another gets that one first (see addPre).
+          await this.addPre(act, stepObs, m, history, planRisk);
           const appBefore = lastObs?.app?.name ?? "", prevAct = m.prevAct;
           const r = await this.runAction(act, stepObs, planRisk, m);
           if (r.results?.[0]?.said) return; // held, then corrected: not done, and not a failure
           const actEl = act.element ? stepObs.elements.find((e) => e.id === act.element) : null;
+          const learnIt = (ok) => this.noteStep(m, act, actEl, stepObs, line.check, planRisk, ok, r);
           const front = frontWatch(appBefore, opensSomething(act, actEl, planObs.app?.name) || (!!prevAct && opensSomething(prevAct, null, planObs.app?.name)), m.openedApp);
           // (screen text, masked: it goes into "So far" and to stepWorked)
           const label = maskSecrets(act.target_label ?? (act.element ? stepObs.elements.find((e) => e.id === act.element)?.label : ""));
           if (!r.results?.[0]?.ok) {
+            if (!r.results?.[0]?.stale) learnIt(false);
             failed = `step ${n} ${a.action} failed: ${r.results?.[0]?.error ?? r.stopped}`;
             history.push(`- ${a.action} ${label || ""} FAILED: ${r.results?.[0]?.error}`);
             if (!r.stopped) failSig = { a, what: label || (Array.isArray(a.coordinate) ? "" : a.text ?? a.url ?? a.name ?? ""), kind: "act" };
@@ -4913,7 +5316,7 @@ const agent = {
             // Fastest: one quick look; if it isn't there yet, go on and settle it before the next
             // keyboard step or at the end of the chunk.
             const o = await checkLook(line.check, planObs);
-            if (!checkPasses(line.check, o)) { pendingCheck = { check: line.check, n, a, label, front }; front(o); lastCheckOk = false; m.deferred = (m.deferred ?? 0) + 1; }
+            if (!checkPasses(line.check, o)) { pendingCheck = { check: line.check, n, a, label, front, learn: learnIt }; front(o); lastCheckOk = false; m.deferred = (m.deferred ?? 0) + 1; }
             else lastCheckOk = true;
           } else if (line.check) {
             // Pages load over time: poll the accessibility text (no screenshot, ~60-120 ms a look)
@@ -4947,6 +5350,7 @@ const agent = {
                 }
               }
               if (!worked && !checkPasses(line.check, o)) {
+                learnIt(false);
                 spotMissed(act, stepObs);
                 checkMiss = { changed: !!switched || o.elements_hash !== planObs.elements_hash };
                 failed = `after step ${n} (${a.action} ${label || a.text || ""}) expected "${line.check}" but it is not on screen`;
@@ -4959,6 +5363,7 @@ const agent = {
           }
           if (!FAST() || !line.check || isLoad(a, planObs.app?.name) || RISKY_STEP(a)) lastCheckOk = !!line.check;
           const el = act.element ? stepObs.elements.find((e) => e.id === act.element) : null;
+          if (pendingCheck?.n !== n) learnIt(true); // (a check still open is learned once it settles)
           trace.push({ do: a, check: line.check, el: el ? { role: el.role, label: el.label } : null });
           // A place without a name in the accessibility tree: remembered now if its check passed, or
           // once the whole task is done.
@@ -5131,6 +5536,7 @@ const agent = {
               wantImage = true; obs = lastObs; continue;
             }
             say = v?.say || end.say || "Done.";
+            if (v?.complete === true && !v.background && !v.unconfirmed) m.learnDone = true;
             // The done-check came back with nothing usable (an error, or an answer that can't be read).
             // For a risky plan, or one whose steps expected something on screen, don't let that sound
             // like a confirmed success. (Not kept as a remembered task either: that needs complete === true.)
@@ -5172,12 +5578,13 @@ const agent = {
         : m.guide ? `${total}s · guide · ${m.plans} look(s), model ${(m.modelMs / 1000).toFixed(1)}s · ${m.images} screenshot(s) · no clicks`
         : m.tactic
         ? `${total}s · instant command · ${m.steps} action(s)`
+        : m.skill?.ok ? `${total}s · learned in this app, no model · ${m.steps} action(s)`
         : m.macro ? `${total}s · ${m.shown ? "shown once" : m.adapted ? "remembered task with other values" : "remembered task"}, no model · ${m.steps} actions`
         : m.speculative ? `${total}s · planned while you talked · ${m.plans} plan(s), model ${(m.modelMs / 1000).toFixed(1)}s · ${m.steps} actions · first action at ${m.firstActionAt != null ? (m.firstActionAt / 1000).toFixed(1) + "s" : "-"}`
         : `${total}s · ${m.plans} plan(s), model ${(m.modelMs / 1000).toFixed(1)}s · ${m.steps} actions, acting ${(m.actMs / 1000).toFixed(1)}s` +
           ` · ${m.images} screenshot(s)${m.unconfirmed ? " · not confirmed" : m.verifies ? ` · verified` : ""} · first action at ${m.firstActionAt != null ? (m.firstActionAt / 1000).toFixed(1) + "s" : "-"}`;
       const stats = stats0 + (FAST() && !m.dry && !m.guide ? ` · fastest${m.deferred ? `, ${m.deferred} check(s) deferred` : ""}` : "") +
-        (m.finds ? ` · ${m.finds} found by name` : "") + (m.pieces ? ` · ${m.pieces} part(s) from memory` : "") + (m.recalls ? ` · ${m.recalls} recalled` : "") +
+        (m.finds ? ` · ${m.finds} found by name` : "") + (m.pieces ? ` · ${m.pieces} part(s) from memory` : "") + (m.recalls ? ` · ${m.recalls} recalled` : "") + (m.preAdds ? ` · ${m.preAdds} step(s) added first, as learned` : "") +
         (m.spotLooks ? " · a learned place spared a picture" : "") + (m.waits ? ` · ${m.waits} wait(s)` : "") + (m.readAsText ? ` · ${m.readAsText} look(s) read as text` : "") + (m.reads ? ` · read the pixels ${m.reads}x in ${(m.readMs / 1000).toFixed(1)}s` : "") +
         (m.filmFrames ? ` · ${m.filmFrames} film frame(s)` : "") + (m.videoS ? ` · ${m.videoS} s of video` : "") + (m.outOfSight ? " · out of sight" : "") +
         (m.quick ? ` · quick start${m.quickPassed ? ", passed on" : m.plans > 1 ? ", then the picked model" : ""}` : "") +
@@ -5223,7 +5630,8 @@ const agent = {
       if (panelWasOpen && !$("confirm").classList.contains("show")) setTimeout(() => { if (!this.running && fabOn) setFab(false); }, 1500);
       // Leave the answer on the overlay for a moment, then back to the panel.
       if (inTask) setTimeout(() => { if (!this.running) overlay.task(false); }, Math.min(6000, 1500 + say.length * 40));
-      logAction({ task, say: sayKept, stats, metrics: { ...m, prevAct: m.prevAct ? loggedStep(m.prevAct) : undefined } });
+      try { learnTask(m, say); if (learnDirty) { learnDirty = false; saveLearned(); } } catch (e) { console.warn("learning", e); }
+      logAction({ task, say: sayKept, stats, metrics: { ...m, learnSteps: undefined, axMissed: undefined, learnFails: undefined, learnPrev: undefined, skill: m.skill ? { ok: m.skill.ok, steps: m.skill.steps.length } : undefined, macroRun: undefined, learnApp: undefined, intent: undefined, prevAct: m.prevAct ? loggedStep(m.prevAct) : undefined } });
       if (!m.guide && !m.dry && !m.tactic && !m.macro && m.plans >= 1 && m.images === 0) noteImage(this.firstKey, false);
       if (m.earlyMs != null) ui.log(`started while you talked: the first step ran ${(m.earlyMs / 1000).toFixed(1)} s before you finished`);
       // Journal for "undo that": what this task did (an undo itself is not journaled).
@@ -6663,7 +7071,7 @@ function speculate(text) {
   // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
   if (!CONVERSATION || agent.running || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
   if (guideFor(text) || dryFor(text)) return; // guide and dry-run plans are drawn, not run
-  if (tactic(text, lastObs) || leadAction(text) || splitLead(text, lastObs) || macros[macroKey(text)]) return; // those are instant anyway (a plan made now would repeat the first part)
+  if (tactic(text, lastObs) || leadAction(text) || splitLead(text, lastObs) || macros[macroKey(text)] || skillFor(text, lastObs)) return; // those are instant anyway (a plan made now would repeat the first part)
   const task = pendingWrap(text);
   const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {

@@ -13,12 +13,14 @@
 // Actions use Claude's computer-use toolset vocabulary (computer_toolset_20260801), plus
 // an `element` target ("e12") wherever `coordinate` is accepted, and the extensions
 // set_value, open_app, open_url. Coordinates are image pixels of the latest observation.
+// A left_click on an element may carry "prefer_click": true (a real click, no AXPress first); its
+// result then says "via": "ax" or "click", which way it went (the page learns per app which works).
 
 import CoreGraphics
 import Foundation
 
 let protocolVersion = 1
-let helperVersion = "0.17.8-swift"
+let helperVersion = "0.17.9-swift"
 let notExecuted = "Not executed: an earlier computer action in this turn failed."
 
 final class HelperState {
