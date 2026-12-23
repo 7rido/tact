@@ -36,9 +36,9 @@ setup=(
   8301 'HELPER_VERSION=0.16.3-swift PREFS={"speak":false}'  # talk in the room mid-task
   7601 'HELPER_VERSION=0.16.3-swift PREFS={"speak":false} MACROS=$MACROS_7601'  # talking over a task: the Mac helper, a remembered 30-step task
   9301 'LEARNED=$LEARNED_9301'                       # a learned file (~/.antdrive/learned.json) with one good entry and malformed parts (rename with the scenario)
-  9971 'APPS_INDEX=$APPS_9971'                         # the helper's index of installed apps, made up (rename with the scenario)
-  9972 'PREFS={"sounds":true,"wake":false}'          # the microphone off at start, so Tact can be idle (rename with the scenario)
-  9973 'LEARNED=$LEARNED_9973'                       # a learned way in a made-up app (rename with the scenario)
+  9501 'APPS_INDEX=$APPS_9971'                         # the helper's index of installed apps, made up (rename with the scenario)
+  9502 'PREFS={"sounds":true,"wake":false}'          # the microphone off at start, so Tact can be idle (rename with the scenario)
+  9503 'LEARNED=$LEARNED_9973'                       # a learned way in a made-up app (rename with the scenario)
 )
 # Remembered tasks and older settings, as the page saves them (~/.antdrive/macros.json, prefs.json).
 MACROS_13='{"type world into the name box":{"task":"Type world into the name box","app":"Safari","steps":[{"do":{"action":"type","text":"world"}},{"do":{"action":"key","text":"Return"}}],"say":"Typed world."}}'
