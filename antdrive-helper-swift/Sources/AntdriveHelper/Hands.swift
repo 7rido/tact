@@ -288,6 +288,10 @@ enum Hands {
             return try zoom(a, state)
         case "fill", "select":
             return try fill(a, state: state)
+        case "menu":
+            // A menu item by its path (Menus.swift): ["File", "Export as PDF…"] or "File > Export as PDF…".
+            let path = (a["path"] as? [String]) ?? ((a["path"] as? String) ?? "").components(separatedBy: " > ")
+            return try Menus.press(path.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }, pid: targetPid)
         case "files":
             return try Files.perform(a) // Files.swift: the home folder only, nothing deleted, no commands
         case "set_value":
