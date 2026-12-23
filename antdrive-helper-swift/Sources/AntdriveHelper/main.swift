@@ -274,6 +274,33 @@ func handle(_ line: String) {
         if let ps = args["secure_input_pids"] as? [NSNumber] {
             out["secure_input"] = ["on": IsSecureEventInputEnabled(), "blocks": AX.secureInputBlocks(ps.map { $0.int32Value })]
         }
+        //   {prompt_windows: [[bundle_id, owner_name, width, height, alpha]]} -> system_prompt: [Bool]
+        //     (would a window like this count as a macOS password or permission prompt?)
+        //   {system_prompt_now: true} -> system_prompt_now: Bool  (is one on screen now?)
+        //   {pill_events: [[user_data, source_pid]]} -> tact_event: [Bool]  (source_pid -1 = this helper)
+        if let w = args["prompt_windows"] as? [[Any]] {
+            out["system_prompt"] = w.map { r -> Bool in
+                SystemPrompts.isPrompt(bundleID: r.first as? String, name: r.count > 1 ? r[1] as? String : nil,
+                                       width: r.count > 2 ? (r[2] as? NSNumber)?.doubleValue ?? 0 : 0,
+                                       height: r.count > 3 ? (r[3] as? NSNumber)?.doubleValue ?? 0 : 0,
+                                       alpha: r.count > 4 ? (r[4] as? NSNumber)?.doubleValue ?? 1 : 1)
+            }
+        }
+        if args["system_prompt_now"] as? Bool == true { out["system_prompt_now"] = SystemPrompts.isShowing() }
+        if let ev = args["pill_events"] as? [[NSNumber]] {
+            out["tact_event"] = ev.map { e -> Bool in
+                let pid = e.count > 1 ? e[1].int64Value : 0
+                return Pill.isTactEvent(userData: e.first?.int64Value ?? 0, sourcePid: pid == -1 ? Int64(getpid()) : pid)
+            }
+            // And through a real NSEvent made from a CGEvent, as the button receives it.
+            func nsClick(tagged: Bool) -> Bool {
+                let src = CGEventSource(stateID: .hidSystemState)
+                guard let cg = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left) else { return false }
+                if tagged { cg.setIntegerValueField(.eventSourceUserData, value: adMagic) }
+                return Pill.isTactEvent(NSEvent(cgEvent: cg))
+            }
+            out["tact_nsevent"] = ["tagged": nsClick(tagged: true), "untagged_here": nsClick(tagged: false)]
+        }
         if let l = args["labels"] as? [String] { out["password_like"] = l.map(AX.looksLikePassword) }
         if let b = args["bundle_ids"] as? [String] { out["hidden"] = b.map { Privacy.isAlwaysHidden($0) } }
         // {app_names: [..]} -> hidden_names: [Bool]  (would open_app refuse this name? nothing is opened)
