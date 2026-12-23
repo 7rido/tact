@@ -1873,9 +1873,10 @@ const QUICK_KEYS = [
   [/^minimi[sz]e(?:\s+(?:the|this)\s+window)?$/i, "cmd+m", () => !onWindows()], // Ctrl+M is Return in a Windows console
   [/^(?:(?:press|hit)\s+)?(?:escape|esc)$/i, "Escape"],
 ];
+// "Okay, let's scroll down." is "scroll down": lead-in words are dropped first (tactic, siteSearch).
+const LEAD_IN = /^(?:(?:ok(?:ay)?|so|yeah|yes|now|and|um+|uh+|well|alright|please|then|that|just|hey)[,\s]+|let'?s\s+|can you\s+|could you\s+)+/i;
 function tactic(task, obs) {
-  // "Okay, let's scroll down." is "scroll down": lead-in words are dropped first.
-  let t = task.trim().replace(/[.!]+$/, "").replace(/^(?:(?:ok(?:ay)?|so|yeah|yes|now|and|um+|uh+|well|alright|please|then|that|just|hey)[,\s]+|let'?s\s+|can you\s+|could you\s+)+/i, "").trim();
+  let t = task.trim().replace(/[.!]+$/, "").replace(LEAD_IN, "").trim();
   const tl = t.toLowerCase().replace(/^(please|ok(ay)?|now|and)[,\s]+/, "").trim();
   if (lastTactic && (Date.now() - lastTactic.at > 60000 || (obs && lastTactic.app !== obs.app?.name))) lastTactic = null;
   if (lastTactic && /^(again|do (it|that) again|one more time|once more|repeat( that| it)?)$/.test(tl))
@@ -1888,6 +1889,9 @@ function tactic(task, obs) {
   const parts = t.split(/[,.]\s*/).map((x) => x.trim().toLowerCase()).filter(Boolean);
   let repeat = 1;
   if (parts.length > 1 && parts.every((x) => x === parts[0])) { t = parts[0]; repeat = parts.length; }
+  // A search on a site the user names: its results page (see siteSearch).
+  const found = siteSearch(t);
+  if (found) return { say: `Searching ${found.site} for ${found.q}.`, actions: [{ action: "open_url", url: found.url }], search: true };
   // Only plain one-part commands. "open X and search for Y" is a plan, not an app name.
   if (/\b(and|then|search|find|type|write|for|to me|with)\b|,|;/i.test(t.replace(/^(switch to|go to)\s+/i, ""))) return null;
   let m;
@@ -1964,6 +1968,39 @@ const SITES = { wikipedia: "https://www.wikipedia.org", youtube: "https://www.yo
   gmail: "https://mail.google.com", github: "https://github.com", reddit: "https://www.reddit.com", amazon: "https://www.amazon.com",
   netflix: "https://www.netflix.com", twitter: "https://x.com", x: "https://x.com", linkedin: "https://www.linkedin.com",
   chatgpt: "https://chatgpt.com", claude: "https://claude.ai", "google maps": "https://maps.google.com", maps: null };
+// "search YouTube for lo-fi", "look up herons on Wikipedia", "search Amazon for usb c cable", "google
+// best pizza": the site's own results page, opened at once with no model (idea from skyfall (MIT),
+// parseSearch; written anew). Only the user's own spoken query goes into the address. stepRisk lets
+// exactly the address made from the task's words open unasked (the plan can't claim it by a flag).
+const SEARCH_SITES = [
+  [/^google maps$|^maps$/, "Maps", (q, raw) => `https://www.google.com/maps/search/${encodeURIComponent(raw)}`],
+  [/^google$/, "Google", (q) => `https://www.google.com/search?q=${q}`],
+  [/^you ?tube$/, "YouTube", (q) => `https://www.youtube.com/results?search_query=${q}`],
+  [/^wikipedia$/, "Wikipedia", (q) => `https://en.wikipedia.org/w/index.php?search=${q}`],
+  [/^amazon$/, "Amazon", (q) => `https://www.amazon.com/s?k=${q}`],
+  [/^git ?hub$/, "GitHub", (q) => `https://github.com/search?q=${q}`],
+  [/^reddit$/, "Reddit", (q) => `https://www.reddit.com/search/?q=${q}`],
+  [/^duck ?duck ?go$|^ddg$/, "DuckDuckGo", (q) => `https://duckduckgo.com/?q=${q}`],
+  [/^bing$/, "Bing", (q) => `https://www.bing.com/search?q=${q}`],
+];
+const SEARCH_NAMES = "google maps|google|you ?tube|wikipedia|amazon|git ?hub|reddit|maps|duck ?duck ?go|ddg|bing";
+let searchRes = null;
+function siteSearch(text) {
+  const t = String(text ?? "").trim().replace(/[.!?]+$/, "").replace(LEAD_IN, "").replace(/[,\s]+please$/i, "").trim();
+  if (!t || /[\r\n]/.test(t) || SPLIT_SEP().test(t)) return null; // "… and play the first one": a plan
+  searchRes ??= [new RegExp(`^(?:search|look up|find|look for)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in|using)\\s+(?:the\\s+)?(${SEARCH_NAMES})(?:\\.com|\\.org)?$`, "i"),
+    new RegExp(`^(?:search|look)\\s+(?:on\\s+|in\\s+)?(${SEARCH_NAMES})(?:\\.com|\\.org)?\\s+for\\s+(.+)$`, "i")];
+  let m, site, q;
+  if ((m = t.match(searchRes[0]))) { [, q, site] = m; if (/^find\b/i.test(t) && /^the\b/i.test(q) && !/maps/i.test(site)) return null; } // "find the login button on GitHub" is on screen
+  else if ((m = t.match(searchRes[1]))) [, site, q] = m;
+  else if ((m = t.match(/^google\s+(?:for\s+)?(.+)$/i)) && !/^(?:drive|docs?|sheets?|slides|maps|mail|calendar|chrome|photos|translate|meet|earth|play|news|scholar|keep|flights|forms|home|cloud)\b/i.test(m[1])) { site = "google"; q = m[1]; }
+  else return null;
+  q = q.trim().replace(/^["“‘']+|["”’']+$/g, "").trim();
+  // Words that point at something on screen, or the user's own things: the planner works those out.
+  if (!q || q.length > 200 || /\b(?:this|that|these|those|it|here)\b/i.test(q) || /^(?:my|our)\b/i.test(q)) return null;
+  const s = SEARCH_SITES.find(([re]) => re.test(site.toLowerCase()));
+  return s ? { site: s[1], q, url: s[2](encodeURIComponent(q).replace(/%20/g, "+"), q) } : null;
+}
 function resolveApp(name) {
   const n = name.toLowerCase().trim();
   if (installedApps.has(n)) return installedApps.get(n);
@@ -2058,6 +2095,66 @@ function riskyClickLabel(label, role = "", obs = null) {
   if (SIGNUP_LABEL.test(t) && !(CONTAINER_ROLE.test(String(role ?? "")) && w.length > 4)) return true;
   return RISKY_LABEL.test(CONTAINER_ROLE.test(String(role ?? "")) && w.length > 4 ? w.slice(0, 2).join(" ") : t);
 }
+// A dialog's own message decides what its button does (idea from skyfall (MIT), agreesToRiskyDialog;
+// written anew). The helper sends obs.dialog = {title, text} while the front window is a dialog, sheet
+// or alert (older helpers and Windows send none: then nothing changes). A short button there that
+// goes ahead ("OK", "Continue", "Yes", "Replace", "Don't Save" …) asks first when the message says
+// something is lost for good, unless the user's own words asked for that very thing. Buttons that
+// back out (Cancel, Keep, Save, Not Now, Don't Replace) never ask. Checked on top of riskyClickLabel:
+// "Delete", "Erase", "Move to Trash" still ask as before, whatever the task says.
+const DIALOG_HARM = /\b(?:can(?:no|['’]|\s+no)?t be (?:undone|recovered|restored)|can(?:no|['’]|\s+no)?t undo|undo this action|permanently|irreversibl[ey]|will be (?:deleted|erased|removed|lost|overwritten|replaced|discarded)|(?:be|get|are) lost|lose (?:your|any|all|the|unsaved)\b[^.?!]{0,24}?\b(?:changes|edits|work|data|files)|replace (?:it|them|the existing|existing)|overwrite|erase|delete|discard)\b/i;
+const DIALOG_BACKOUT = /^(?:(?:cancel|no|not|never|keep|back|dismiss|later|save|help|learn|show|skip)\b|(?:don['’]?t|do not)\s+(?!save\b))/i; // ("Close" and "Stop" go ahead: in such a dialog they lose the work)
+const DIALOG_ROLE = /^(?:ax)?(?:button|defaultbutton)?$/i; // a button, or no role known (a name read off the pixels or given by the plan)
+// What a request or a message is about, in a few kinds: "delete the example note" and "this note will
+// be deleted" agree; "close it without saving" and "Don't Save" agree.
+function harmKinds(s) {
+  const t = String(s ?? "").toLowerCase().replace(/’/g, "'"), k = new Set();
+  if (/\b(?:delet|eras|wip(?:e|ing)\b|remov|trash|empt(?:y|ies|ying)\b|bin\b)/.test(t)) k.add("delete");
+  if (/\b(?:replac|overwrit)/.test(t)) k.add("replace");
+  if (/without saving|don't save|do not save|\bdiscard|throw away (?:the |my )?changes/.test(t)) k.add("nosave");
+  if (/\b(?:reset|revert|restore)/.test(t)) k.add("reset");
+  return k;
+}
+// The user's own words in a task: Tact's question that the task carries ("You asked: "…". The user
+// answered:") is not theirs.
+const userWords = (task) => String(task ?? "").replace(/\(?You asked: "[\s\S]*?"\. The user answered:/g, " ");
+// …and what they asked for: a clause they say no to ("don't install anything", "never discard my
+// changes") asks for nothing. ("without saving" is a request: kept.)
+const wantedWords = (task) => userWords(task).replace(/[’]/g, "'").replace(/\b(?:don'?t|do not|never|not|no)\b[^.,;!?\n]*/gi, " ");
+const dialogOf = (planObs) => [planObs?.dialog, lastObs?.dialog].find((d) => d && typeof d === "object" && DIALOG_HARM.test(`${d.title ?? ""} ${d.text ?? ""}`)) ?? null;
+// The words of the dialog's message that make it matter, for the question (screen text: masked, short).
+const dialogQuote = (d) => maskSecrets(String(`${d.title ?? ""} ${d.text ?? ""}`.match(DIALOG_HARM)?.[0] ?? "")).replace(/\s+/g, " ").slice(0, 40);
+function dialogAsk(label, role, planObs, task) {
+  const d = dialogOf(planObs);
+  const t = String(label ?? "").trim().replace(/[.…]+$/, "");
+  if (!d || !t || t.length > 30 || t.split(/\s+/).length > 4 || !DIALOG_ROLE.test(String(role ?? ""))) return null;
+  if (DIALOG_BACKOUT.test(t) && !/without saving/i.test(t)) return null;
+  const said = harmKinds(wantedWords(task)), what = new Set([...harmKinds(t), ...harmKinds(`${d.title ?? ""} ${d.text ?? ""}`)]);
+  if ([...said].some((k) => what.has(k))) return null; // the user asked for this very thing
+  return `dialog: click "${t}" (the dialog says "${dialogQuote(d)}")`;
+}
+// Clicks that change something for good that nobody asked for (idea from skyfall (MIT), isUnaskedChange;
+// written anew): making an app the default, installing, adding to login items, always allowing or
+// opening, turning on an extension. Asked first unless the user's words name it. Links and text are
+// left out ("How to install the example app" only opens a page), and so are buttons that say no.
+// [the button's words, the request's words that ask for it, what it would do]
+const UNASKED_CHANGE = [
+  [/\b(?:set|make|use|change)\b.*\bdefault\b|\bdefault (?:browser|app|application|mail|email)\b/i, /\bdefault\b/i, "make it the default app"],
+  [/^use\s+["“‘'][^"”’']{1,40}["”’']$/i, /\bdefault\b/i, "make it the default app"], // the Mac's own question: Use “Example” / Keep “Other”
+  [/\b(?:re)?install\b/i, /\b(?:re)?install|\bupdat|\bupgrad/i, "install something"],
+  [/\blog ?in items?\b|\b(?:open|launch|start|run) (?:at|on) (?:log ?in|startup|start ?up)\b/i, /\blog ?in\b|\bstart ?up\b/i, "add it to the login items"],
+  [/^always (?:allow|open|trust|keep|accept|run)\b/i, /\balways\b/i, "allow it from now on"],
+  [/\b(?:enable|turn on|activate|add)\b.*\bextensions?\b|\badd to (?:chrome|firefox|safari|edge)\b/i, /\bextensions?\b|\badd-?ons?\b|\bplug-?ins?\b|\badd (?:it )?to (?:chrome|firefox|safari|edge)\b/i, "turn on an extension"],
+];
+function unaskedChange(label, role, task) {
+  const t = String(label ?? "").trim(), r = String(role ?? "").replace(/^AX/, "");
+  if (!t || t.length > 40 || t.split(/\s+/).length > 6 || /^(?:link|statictext|text|heading|row|cell|outlinerow|listitem)$/i.test(r)) return null;
+  if (/^(?:don['’]?t|do not|not|never|deny|keep|cancel|no|later)\b/i.test(t)) return null;
+  const hit = UNASKED_CHANGE.find(([lab, asked]) => lab.test(t) && !asked.test(wantedWords(task)));
+  return hit ? `change: click "${t.slice(0, 60)}" (it would ${hit[2]}, which you didn't ask for)` : null;
+}
+// Both, for a click on something of this name.
+const clickAsk = (label, role, planObs, task) => dialogAsk(label, role, planObs, task) ?? unaskedChange(label, role, task);
 // Apps where a typed line and Return run as a command (or a script), on the Mac and on Windows
 // (where the helper names an app by its program file: WindowsTerminal, powershell, cmd ...).
 const TERMINAL_APP = /^(terminal|iterm|iterm2|warp|ghostty|alacritty|kitty|wezterm|wezterm-gui|hyper|tabby|script editor|automator|shortcuts|windows ?terminal|wt|windows powershell|powershell|powershell ise|pwsh|cmd|command prompt|openconsole|conhost|wsl|bash)(\.app|\.exe)?$/i;
@@ -2076,7 +2173,31 @@ function frontApps(planObs, opened) {
 }
 // Steps refused outright (a sentence, not a question): a terminal line that reads secrets, or a
 // script address typed into a browser.
-function stepRefusal(a, planObs, opened = null) {
+// Shell lines Tact never types, into any field, even after an OK (idea from skyfall (MIT),
+// isDeniedTypedText; written anew): they delete files for good, run a script straight off the
+// internet, erase a disk or lock up the computer. Only a line the user dictated themselves (their own
+// words hold it whole) is let through, and then stepRisk still asks as for any typed command.
+const DENIED_TEXT = [
+  [/\brm\s+(?:--?[a-z-]+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\brm\s+(?:-r\s+-f|-f\s+-r)\b|\brm\s[^\n]*--recursive\b[^\n]*--force|\bsudo\s+rm\b|\b(?:rd|rmdir)\s+\/s\s+\/q\b|\bremove-item\b[^\n]*-recurse\b[^\n]*-force\b/i, "it deletes files for good"],
+  [/\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|k|da|fi|c)?sh\b|\b(?:ba|z)?sh\s+(?:-c\s+)?["']?\$\(\s*(?:curl|wget)\b|<\(\s*(?:curl|wget)\b|\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n|]*\|\s*iex\b/i, "it runs a script straight from the internet"],
+  [/\bmkfs(?:\.\w+)?\b|\bdd\b[^\n]*\bof=\/dev\/|\bdiskutil\s+(?:erase\w*|zerodisk|secureerase|partitiondisk|reformat)\b|>\s*\/dev\/r?(?:disk|sd|nvme)\w*/i, "it erases a disk"],
+  [/:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:/, "it would lock up the computer"],
+  [/\bchmod\s+(?:-[a-z]+\s+)*(?:0?777|a\+rwx|ugo\+rwx)\s+\/(?:\s|$)/i, "it opens every file on the computer to everyone"],
+];
+const sameLine = (s) => String(s ?? "").toLowerCase().replace(/[\r\n]+$/, "").replace(/\s+/g, " ").trim();
+function deniedTyping(a, task) {
+  const vals = a.action === "web_fill" ? (Array.isArray(a.fields) ? a.fields.map((f) => f?.value ?? f?.text) : []) : [typedValueOf(a)];
+  for (const v of vals) {
+    if (v == null || typeof v === "object" || v === "") continue;
+    const hit = DENIED_TEXT.find(([re]) => re.test(String(v)));
+    if (hit && !(sameLine(v) && sameLine(userWords(task)).includes(sameLine(v)))) return `I won't type that: ${hit[1]}. If you really need it, type it yourself.`;
+  }
+  return null;
+}
+// task: the user's own words ("" for a task from another agent, or none known).
+function stepRefusal(a, planObs, opened = null, task = "") {
+  const denied = deniedTyping(a, task);
+  if (denied) return denied;
   const text = a.action === "type" ? a.text : ["fill", "set_value"].includes(a.action) ? a.value : null;
   if (text == null || text === "") return null;
   const apps = frontApps(planObs, opened);
@@ -2091,6 +2212,33 @@ const SETTINGS_APP = /^(system settings|system preferences|settings)$/i;
 const SWITCH_ROLE = /^(ax)?(switch|checkbox|toggle|popupbutton)$/i;
 // Send shortcuts too: Mail cmd+shift+d, Messages/Slack/Outlook cmd+return, Gmail cmd+enter.
 const RISKY_KEYS = /^(cmd\+(enter|return|backspace|delete)|cmd\+shift\+(delete|d|enter|return)|shift\+cmd\+(delete|d|enter|return)|cmd\+(option|alt)\+backspace)$/i;
+// Quitting by keys (idea from skyfall (MIT), needsConfirmationPress; written anew): cmd+q quits the
+// front app (unsaved work can go with it), cmd+alt+escape is Force Quit (with shift, held, it ends
+// the front app at once), cmd+shift+q logs out. Asked first unless the user asked for it: to quit
+// that app (by name, "quit it", or a bare "quit"), to force quit, to log out. Its own key names
+// (⌘ ⌥ command option opt esc …), only for this test: normKey and the NAV_KEY allowlist are untouched.
+const QUIT_ALIAS = { command: "cmd", "⌘": "cmd", super: "cmd", meta: "cmd", option: "alt", opt: "alt", "⌥": "alt", control: "ctrl", "⌃": "ctrl", "⇧": "shift", esc: "escape" };
+function quitKey(text) {
+  const parts = String(text ?? "").toLowerCase().split("+").map((p) => p.trim()).filter(Boolean).map((p) => QUIT_ALIAS[p] ?? p);
+  if (parts.length < 2) return null;
+  const key = parts.pop(), mods = new Set(parts);
+  if (!mods.has("cmd") || mods.has("ctrl")) return null; // (ctrl+cmd+q locks the screen: nothing lost)
+  if (key === "escape" && mods.has("alt")) return "force quit";
+  if (key === "q") return mods.has("shift") ? "log out" : "quit"; // (cmd+alt+q quits too, keeping the windows)
+  return null;
+}
+function askedToQuit(kind, task, app) {
+  const t = wantedWords(task).toLowerCase().replace(/[.!?]+$/, "").trim(); // ("don't quit it" asks for nothing)
+  if (kind === "log out") return /\blog ?(?:me )?out\b/.test(t);
+  if (kind === "force quit") return /\bforce[- ]?quit\b/.test(t);
+  if (!/\bquit\b/.test(t)) return false;
+  if (/^(?:please\s+)?quit$|\bquit\s+(?:it|this|that|this app|the app|the current app|this one)\b/.test(t)) return true;
+  // What follows "quit" names the front app: all of it ("quit Example Editor"), or its name holds it
+  // whole ("quit chrome" for Google Chrome). "quit Example Notes" with Example Editor in front asks.
+  const words = (x) => String(x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const said = words(t.match(/\bquit\s+(?:the\s+)?(.+?)(?:\s+app)?(?:\s+(?:now|please|for me))*(?:\s*(?:[,;]|\band\b|\bthen\b)|$)/)?.[1]), name = words(app); // ("quit Notes and open Safari": Notes)
+  return !!said && !!name && (` ${name} `.includes(` ${said} `) || ` ${said} `.includes(` ${name} `));
+}
 
 // "alt+cmd+BackSpace" and "cmd+alt+backspace" are the same key: cmd, ctrl, alt, shift, then the key.
 function normKey(text) {
@@ -2137,12 +2285,17 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
     if (term) return `run a command in ${term} (menu "${said}")`; // Edit > Paste there runs a pasted line, as cmd+v does
     if (riskyClickLabel(leaf, "MenuItem", planObs) || signupLabel({ label: leaf, role: "MenuItem" }) || path.slice(0, -1).some((p) => RISKY_LABEL.test(p) || SECURITY_LABEL.test(p)))
       return `click "${said}"`;
+    const change = unaskedChange(leaf, "MenuItem", task); // ("Install Update…", "Set as Default Browser")
+    if (change) return change;
     if (shown) return `choose "${said}" (nothing has checked what it sets off here)`;
     if (planRisk && planRisk !== "none") return `${planRisk} (menu "${said}")`;
     return null;
   }
   const el = a.element && planObs?.elements.find((e) => e.id === a.element);
   if (/click$/.test(a.action) && el && riskyClickLabel(el.label, el.role, planObs)) return `click "${el.label}"`;
+  // A button of a dialog that says it can't be undone, or a lasting change nobody asked for (see clickAsk).
+  const elAsk = /click$/.test(a.action) && el ? clickAsk(el.label, el.role, planObs, task) : null;
+  if (elAsk) return elAsk;
   // Sign-ups: creating an account, agreeing to terms and ticking a terms or marketing box always get
   // an OK of their own ("account": never the countdown), in any app.
   if (/click$/.test(a.action) && el && signupLabel(el)) return `account: click "${String(el.label).slice(0, 60)}"`;
@@ -2163,12 +2316,16 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
   const named = (a.element && /^s\d+$/.test(a.element) ? planObs?.seen?.find((w) => w.id === a.element)?.text : null)
     ?? a.target_label ?? a.label ?? (a.find != null ? findSpec(a.find)?.shown : null);
   if (/click$/.test(a.action) && named && riskyClickLabel(named, "", planObs)) return `click "${String(named).slice(0, 60)}"`;
+  const namedAsk = /click$/.test(a.action) && named && !el ? clickAsk(named, "", planObs, task) : null;
+  if (namedAsk) return namedAsk;
   // A click at a spot (from a picture, a remembered place or a shown one): what is really there decides,
   // not the name the plan gave it, so a click on "Send" can't pass as "Open" (idea from open-skydive, MIT).
   if (/click$/.test(a.action) && !a.element && planObs) {
     const pt = Array.isArray(a.point) ? a.point : Array.isArray(a.coordinate) ? [imgOrigin[0] + a.coordinate[0] * toScreen, imgOrigin[1] + a.coordinate[1] * toScreen] : null;
     const hit = pt ? whatIsAt(planObs, pt[0], pt[1]) : null;
     if (hit?.label && riskyClickLabel(hit.label, hit.role ?? "", planObs)) return `click "${String(hit.label).slice(0, 60)}"`;
+    const hitAsk = hit?.label ? clickAsk(hit.label, hit.role ?? "", planObs, task) : null;
+    if (hitAsk) return hitAsk;
   }
   // Drags that move, delete or send things: name what moves and where.
   if (a.action === "left_click_drag" || (a.action === "stroke" && /finder/i.test(planObs?.app?.name ?? ""))) {
@@ -2178,6 +2335,11 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
     const toName = to ? (to.label || (to.value != null ? String(to.value) : to.role)) : a.coordinate ? `the spot at ${a.coordinate.join(",")}` : "a spot";
     if (/finder/i.test(planObs?.app?.name ?? "") || /trash|bin|delete|send|upload|share|mail|message/i.test(`${toName}`))
       return `drag "${fromName}" to "${toName}"`;
+  }
+  const quits = a.action === "key" ? quitKey(a.text) : null;
+  if (quits) {
+    const app = opened ?? lastObs?.app?.name ?? planObs?.app?.name ?? "";
+    if (!askedToQuit(quits, task, app)) return quits === "quit" ? `quit ${app || "the app"} (key ${a.text}): unsaved work there may be lost` : quits === "log out" ? `log out of the Mac (key ${a.text})` : `force quit: key ${a.text} (an app's unsaved work is lost)`;
   }
   if (a.action === "key" && RISKY_KEYS.test(String(a.text).replace(/super/i, "cmd"))) return `key ${a.text}`;
   // A plan the model marked risky: every shortcut in it asks first (a send key went through unasked).
@@ -2192,7 +2354,14 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
     // A site the user named ("open wikipedia ...") opens without asking; anything else is shown first.
     let host = ""; try { host = new URL(a.url).hostname.replace(/^www\./, ""); } catch { return `open ${a.url}`; }
     const site = host.split(".").slice(-2, -1)[0] ?? host;
-    if (!(site.length >= 3 && task.toLowerCase().includes(site))) return `open ${a.url}`;
+    // (a site search made from the user's own words, "search YouTube for …": exactly that address)
+    if (!(site.length >= 3 && task.toLowerCase().includes(site)) && siteSearch(task)?.url !== a.url) return `open ${a.url}`;
+  }
+  // Return in a dialog presses its default button: asked like a click on it when the dialog says it
+  // can't be undone (unless the user asked for that very thing).
+  if ((a.action === "key" && /^(enter|return|kp_?enter)$/i.test(a.text ?? "")) || typedReturn) {
+    const d = dialogOf(planObs), said = harmKinds(wantedWords(task));
+    if (d && ![...said].some((k) => harmKinds(`${d.title ?? ""} ${d.text ?? ""}`).has(k))) return `dialog: press Return (the dialog says "${dialogQuote(d)}")`;
   }
   if ((a.action === "key" && /^(enter|return)$/i.test(a.text)) || typedReturn) {
     const MSG = /message|reply|comment|chat|compose|tweet|post/i;
@@ -2338,7 +2507,7 @@ function finishCountdown(ok) {
 const HARD_RISK = /send|post|reply|tweet|publish|message field|delete|trash|remove|erase|empty|backspace|purchase|buy|pay|checkout|order|account|password|security|privacy|transfer/i;
 // Also always an explicit OK (never the review countdown): a command in a terminal, and a click on a
 // security or permission button ("Always Allow", "Uninstall", "Log Out" ...).
-const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"))
+const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || /^(?:dialog|change|quit|force quit|log out)\b/.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"))
   || (/^click "[^"]* > /.test(risk) && securityClickLabel(risk.slice(7, -1).split(" > ").pop(), "Button")); // a menu path: its item is judged on its own
 function undoSend() {
   if (!sendState) return false;
@@ -3981,7 +4150,7 @@ const agent = {
     noteTyped(typedValueOf(a)); // before anything is logged: an ask or a refusal can quote it
     // The user is talking over the task: nothing acts (nor asks) until it's clear what they want.
     if (await this.waitHands(a)) return HELD_RESULT;
-    const refused = stepRefusal(a, planObs, m?.openedApp);
+    const refused = stepRefusal(a, planObs, m?.openedApp, this.fromAgent ? "" : this.task);
     if (refused) { await logAction({ refused, action: a.action }); throw new StopTask(refused); }
     // Its control is gone from the screen there is now, or can't be told apart: planned again, not
     // clicked where it used to be (and not asked about first).
@@ -5075,7 +5244,7 @@ const agent = {
       let opened = null;
       const lines = steps.map((a, i) => {
         if (a.action === "open_app") opened = a.name;
-        const refused = stepRefusal(a, obs, opened);
+        const refused = stepRefusal(a, obs, opened, this.fromAgent ? "" : task);
         const risk = refused ? null : stepRisk(a, obs, header.risk, task, { opened, prev: steps[i - 1] });
         const d = describeStep(a, obs);
         const f = a.element ? obs.elements.find((e) => e.id === a.element)?.frame : a.coordinate ? targetFrame(a) : null;
@@ -6324,7 +6493,8 @@ function heardWait(text) {
   // Talking over a running task, hands held (holdHands): a finished-looking sentence goes at once.
   if (agent.running && talkHold && FAST_VOICE()) return looksDone(t) ? FAST_PLANNED_WAIT_MS : 600;
   if (FAST_VOICE() && safeInstant(t)) return FAST_INSTANT_WAIT_MS;
-  if (tactic(t, lastObs) || macros[macroKey(t)]) return 250;
+  const tac = tactic(t, lastObs);
+  if ((tac && !tac.search) || macros[macroKey(t)]) return 250; // (a site search's words may still be coming)
   // The plan made while the user talked is for exactly these words: go (see "plan while you talk").
   if (FAST_VOICE() && spec && !spec.typed && sameWords(spec.text, t) && looksDone(t)) return FAST_PLANNED_WAIT_MS;
   return ENDS_SENTENCE.test(t) && t.split(/\s+/).length >= 3 ? 900 : 1600;
