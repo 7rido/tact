@@ -631,6 +631,7 @@ async function observe(opts) {
   if (opts?.ocr) obs.ocrTried = true;
   if (obs.timings_ms?.ocr) { readStats.ms += obs.timings_ms.ocr; readStats.n++; } // time spent reading pixels as text
   obs = await chromeLook(obs);
+  obs.at = now(); // (how old a look is: see lookAge)
   lastObs = obs;
   return obs;
 }
@@ -699,6 +700,108 @@ function staleTarget(a, planObs) {
     if (r.stale) return r.stale;
   }
   return null;
+}
+
+// A yes covers the screen it was given for, nothing else. (The idea is TerpPilot's, Apache 2.0:
+// its pilot.py reads the window before asking and again after the approval, and drops the approval
+// when they differ; its aim() looks once more just before a click on a page.) aimSnap(a, planObs)
+// is what a step is aimed at in the newest look: the app, the window (its title with numbers left
+// out, so an unread count isn't another window), a dialog or sheet, each control it aims at (role,
+// name, place), words read from the pixels it aims at, the control and pixels under a spot it aims
+// at (and where the window is), the site in a browser's address field, and for a key that acts on
+// the selection (Delete, Backspace, Return) what is focused or selected. aimMoved(before, after)
+// says, masked, what changed between two of them, or "".
+const SELECTION_KEY = /^(?:(?:cmd|super|ctrl|control|alt|option|shift|fn)\+)*(?:delete|backspace|forward_delete|del|return|enter)$/i;
+const lookAge = (o) => o?.at ? now() - o.at : Infinity;
+const QUICK_LOOK_MS = 300; // a look younger than this is as good as a new one
+// The site a browser shows, from its address field ("" when there is none to read).
+const ADDRESS_FIELD = /address|url|location|smart search|search or enter|omnibox/i;
+function siteShown(o) {
+  if (!BROWSER_APP.test(o?.app?.name ?? "")) return "";
+  const f = (o?.elements ?? []).find((e) => ADDRESS_FIELD.test(e.label ?? "") && e.value && !/\s/.test(String(e.value).trim()));
+  if (!f) return "";
+  const v = String(f.value).trim();
+  try { const h = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`).hostname.replace(/^www\./, ""); return h.includes(".") ? h : ""; } catch { return ""; }
+}
+function aimPoint(a, planObs) {
+  const s = /^s\d+$/.test(a.element ?? "") ? planObs?.seen?.find((w) => w.id === a.element) : null;
+  if (s && Array.isArray(s.frame)) return [s.frame[0] + s.frame[2] / 2, s.frame[1] + s.frame[3] / 2];
+  if (Array.isArray(a.point) && a.point.length === 2) return a.point;
+  if (Array.isArray(a.zoom_coordinate) && lastZoom) return [lastZoom.origin[0] + a.zoom_coordinate[0] * lastZoom.to_screen, lastZoom.origin[1] + a.zoom_coordinate[1] * lastZoom.to_screen];
+  if (Array.isArray(a.coordinate) && a.coordinate.length === 2) return [imgOrigin[0] + a.coordinate[0] * toScreen, imgOrigin[1] + a.coordinate[1] * toScreen];
+  return null;
+}
+async function aimSnap(a, planObs) {
+  const o = lastObs ?? planObs ?? {};
+  const els = o.elements ?? [];
+  const pick = (e) => e ? { id: e.id, role: e.role, label: e.label ?? "", value: e.value, frame: e.frame } : null;
+  const targets = [];
+  for (const id of [a.element, a.start_element]) {
+    if (!id || /^s\d+$/.test(id)) continue;
+    const r = remapElement(id, planObs);
+    targets.push(r.element ? pick(els.find((e) => e.id === r.element)) : null);
+  }
+  const p = aimPoint(a, planObs);
+  let under = null;
+  if (p) for (const e of els) {
+    const f = e.frame; if (!Array.isArray(f) || p[0] < f[0] || p[1] < f[1] || p[0] > f[0] + f[2] || p[1] > f[1] + f[3]) continue;
+    if (!under || f[2] * f[3] < under.frame[2] * under.frame[3]) under = e;
+  }
+  const sig = p ? (await helper.call("region_sig", { rect: [p[0] - 30, p[1] - 30, 60, 60], ...(target ? { target_pid: target.pid } : {}) }).catch(() => null))?.sig ?? null : null;
+  const onSelection = (a.action === "key" && SELECTION_KEY.test(String(a.text ?? "").trim())) || (a.action === "type" && !a.element && /\n$/.test(a.text ?? ""));
+  // (the page reads "selected" too, for a helper that reports it; the Mac helper reports "focused" only)
+  const sel = onSelection ? els.filter((e) => e.focused || e.selected).map((e) => ({ role: e.role, label: e.label ?? "", value: String(e.value ?? "").slice(0, 200) })) : null;
+  // Words read from the pixels that it aims at, as the plan saw them.
+  const words = [a.element, a.start_element].filter((id) => /^s\d+$/.test(id ?? "")).map((id) => planObs?.seen?.find((w) => w.id === id)).filter((w) => w && Array.isArray(w.frame)).map((w) => ({ text: w.text, frame: w.frame }));
+  return { app: o.app?.pid ?? o.app?.name ?? null, appName: o.app?.name ?? "", title: String(o.window?.title ?? "").replace(/\d+/g, "#").trim(), modal: o.window?.modal ?? null,
+    site: siteShown(o), targets, words, spot: p ? { at: p, under: pick(under), sig, win: JSON.stringify(o.window?.frame ?? null) } : null, sel };
+}
+function aimMoved(b, n) {
+  const q = (t) => `"${maskSecrets(String(t ?? "")).slice(0, 40)}"`;
+  const nameOf = (e) => e.label ? e.label : /^(Row|Cell)$/.test(e.role) ? String(e.value ?? "") : "";
+  const said = (e) => nameOf(e) ? q(nameOf(e)) : `the unlabeled ${e.role}`;
+  const mid = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];
+  const near = (f, g) => Array.isArray(f) && Array.isArray(g) && [0, 1].every((i) => Math.abs(mid(f)[i] - mid(g)[i]) <= Math.max(8, Math.min(f[i + 2], g[i + 2]) / 2));
+  if (b.app != null && n.app != null && b.app !== n.app) return `the front app is now ${q(n.appName)}`;
+  if (b.title !== n.title) return "another window or tab is showing";
+  if (n.modal && !b.modal) return `a ${n.modal === "sheet" ? "sheet" : "dialog"} came up`;
+  if (b.site && n.site && b.site !== n.site) return `another site is showing (${q(n.site)})`;
+  const els = lastObs?.elements ?? [];
+  for (const t of b.targets) {
+    if (!t) continue;
+    const there = /^c\d+_\d+$/.test(t.id ?? "") ? els.some((e) => e.id === t.id && e.role === t.role && (e.label ?? "") === t.label)
+      : els.some((e) => e.role === t.role && nameOf(e) === nameOf(t) && near(e.frame, t.frame));
+    if (!there) return `${said(t)} is no longer where it was`;
+  }
+  // (only when the new look read the pixels too: with words read off the screen turned off there are none to compare)
+  if (b.words.length && lastObs?.seen?.length) for (const w of b.words) {
+    if (!lastObs.seen.some((x) => normName(x.text) === normName(w.text) && near(x.frame, w.frame))) return `the words ${q(w.text)} are no longer where they were`;
+  }
+  if (b.spot && n.spot) {
+    if (b.spot.win !== n.spot.win) return "the window moved";
+    const u = b.spot.under, v = n.spot.under;
+    if ((u?.role ?? "") !== (v?.role ?? "") || (u ? nameOf(u) : "") !== (v ? nameOf(v) : "")) return `what is at that spot changed${u ? ` (it was ${said(u)})` : ""}`;
+    // Pixels there: a caret or a small animation changes a cell or two; something else shown there changes many.
+    if (Array.isArray(b.spot.sig) && Array.isArray(n.spot.sig) && b.spot.sig.length === n.spot.sig.length && b.spot.sig.filter((x, i) => Math.abs(x - n.spot.sig[i]) > 24).length > b.spot.sig.length / 4)
+      return "what is drawn at that spot changed";
+  }
+  if (b.sel && n.sel) {
+    const key = (s) => s.map((e) => `${e.role}\0${e.label}\0${e.value}`).sort().join("\n");
+    if (key(b.sel) !== key(n.sel)) return n.sel.length ? `now ${said(n.sel[0])} is selected` : `${b.sel.length ? said(b.sel[0]) : "what was selected"} is no longer selected`;
+  }
+  return "";
+}
+// Just before a click with no ask (a page in a browser): the newest look, compared with the plan's.
+// A different app in front (not one this task opened), a dialog or sheet that came up over the
+// page, or another site in the address field (another tab, or the page went elsewhere): why,
+// masked, or "".
+function coveredWhy(planObs, o, opened = "") {
+  const app = o?.app?.name ?? "", was = planObs?.app?.name ?? "";
+  if (app && was && app !== was && app.toLowerCase() !== String(opened ?? "").toLowerCase()) return `the front app is now "${maskSecrets(app).slice(0, 60)}"`;
+  if (o?.window?.modal && !planObs?.window?.modal) return `a ${o.window.modal === "sheet" ? "sheet" : "dialog"} came up over it`;
+  const site = siteShown(o), was2 = siteShown(planObs);
+  if (site && was2 && site !== was2) return `another site is showing ("${maskSecrets(site).slice(0, 60)}")`;
+  return "";
 }
 
 let lastZoom = null; // { origin: [x, y] screen pt, to_screen, width, height, region }
@@ -3878,6 +3981,31 @@ const agent = {
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
     // A trash or delete key acts on whatever is selected: name it, so a wrong selection shows.
     if (risk && a.action === "key" && /backspace|delete/i.test(a.text ?? "") && this.lastTarget) risk = `${risk}: "${this.lastTarget}"`;
+    // A yes covers the screen it was asked on: what the step aims at is noted now, from a look taken
+    // just before asking (unless the newest is a moment old), and looked at again after the yes.
+    let asked = null;
+    const tied = risk && !["open_url", "open_app", "files", "wait", "wait_for"].includes(a.action);
+    if (tied) {
+      if (lookAge(lastObs) >= QUICK_LOOK_MS) await observe({ image: false });
+      const why = staleTarget(a, planObs);
+      if (why) return stale(why);
+      asked = await aimSnap(a, planObs);
+    }
+    // After the yes (and again after a send's countdown): the same screen, or nothing is done. The
+    // step is planned again from the new screen, so it is asked again; a second time, the task stops.
+    const yesHolds = async () => {
+      if (!asked) return null;
+      let why;
+      try { await observe({ image: false, ocr: asked.words.length > 0 }); why = aimMoved(asked, await aimSnap(a, planObs)); }
+      catch (e) { if (e instanceof StopTask) throw e; why = "I couldn't look at the screen again"; }
+      if (!why) return null;
+      await helper.call("guard", { armed: true });
+      await logAction({ action: a.action, yes_dropped: why });
+      m.yesDropped = (m.yesDropped ?? 0) + 1;
+      if (m.yesDropped >= 2) throw new StopTask(`The screen kept changing while I was asking (${why}), so I stopped. I didn't do it.`);
+      tell("The screen changed while I was asking, so I didn't do it.");
+      return { results: [{ ok: false, stale: true, error: `the screen changed while the user was asked (${why}), so their yes no longer counts and the step was not done; plan again from the screen as it is now (it will be asked again)` }], stopped: null };
+    };
     if (risk) {
       await helper.call("guard", { armed: false });
       const sendKey = a.action === "key" && /^(cmd|super)\+(shift\+)?(d|enter|return)$|^shift\+(cmd|super)\+d$/i.test(a.text ?? "");
@@ -3889,9 +4017,16 @@ const agent = {
       const ok = useCountdown ? await reviewCountdown(risk, 5) : await askConfirm(this.fromAgent ? `${risk} (task from ${this.fromAgent})` : risk);
       await logAction({ confirm: risk, approved: ok, ...(useCountdown ? { countdown: true } : {}) });
       if (!ok) throw new StopTask("Okay, I didn't do that.");
+      const moved = await yesHolds();
+      if (moved) return moved;
       // Sending can't be taken back: after the OK, 10 s with Undo on the button first.
       // (Reply in a mail app never gets here: it opens a draft and doesn't ask. Elsewhere it publishes.)
-      if (sendKey || /\bsend\b|\bpost\b|reply|tweet|publish|message field/i.test(risk) || planRisk === "send") { await sendCountdown(10); m.sent = true; }
+      if (sendKey || /\bsend\b|\bpost\b|reply|tweet|publish|message field/i.test(risk) || planRisk === "send") {
+        await sendCountdown(10);
+        const moved2 = await yesHolds();
+        if (moved2) return moved2;
+        m.sent = true;
+      }
       await helper.call("guard", { armed: true });
     }
     // The button and the ring say what this step does ("Clicking Save"), from here until the next.
@@ -3902,6 +4037,15 @@ const agent = {
       if (m.firstActionAt == null) m.firstActionAt = 0;
       await logAction({ action: loggedStep(a, planObs), early: true, before_run_ms: m.earlyMs });
       return { results: [{ ok: true, early: true }] };
+    }
+    // A click on a page in a browser that wasn't asked about (an asked one was looked at again after
+    // the yes): unless the newest look is a moment old, one quick look (words only) first, and the
+    // click is planned again if its control has gone, another app came to the front or a dialog or
+    // sheet came up over the page. (A new title alone doesn't stop it: pages retitle themselves.)
+    if (!asked && /click$/.test(a.action) && BROWSER_APP.test((lastObs ?? planObs)?.app?.name ?? "")) {
+      if (lookAge(lastObs) >= QUICK_LOOK_MS) await observe({ image: false });
+      const why = staleTarget(a, planObs) || coveredWhy(planObs, lastObs, m?.openedApp);
+      if (why) return stale(why);
     }
     const bound = bindAction(a, planObs);
     if (bound.stale) return stale(bound.stale);
