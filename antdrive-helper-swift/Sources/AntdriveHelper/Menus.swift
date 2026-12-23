@@ -4,7 +4,7 @@
 // (Idea from TerpPilot, github.com/OnlyTerp/TerpPilot, Apache 2.0: Window.learn / Window.known;
 // written anew here.)
 //
-//   menus {}                 -> {app, bundle_id, version, items: [{path: [..], enabled}]}
+//   menus {}                 -> {app, bundle_id, version, items: [{path: [..], enabled, keys?}]}   keys: "cmd+shift+r"
 //   menus {known_version}    -> {same: true, ...} without reading, when the app is still that version
 //   act {action: "menu", path: ["File", "Export as PDF…"]}   presses it (exact titles, at run time)
 //
@@ -56,7 +56,11 @@ enum Menus {
                         if depth < maxDepth, !skipSub.contains(where: { t.localizedCaseInsensitiveContains($0) }) { walk(mi, path + [t], depth + 1) }
                         continue
                     }
-                    items.append(["path": path + [t], "enabled": (AX.attr(mi, "AXEnabled") as? Bool) ?? true])
+                    // Its enabled state and keyboard shortcut in one accessibility call.
+                    let v = many(mi, ["AXEnabled", "AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXMenuItemCmdGlyph"])
+                    var item: [String: Any] = ["path": path + [t], "enabled": (v[0] as? Bool) ?? true]
+                    if let k = shortcut(char: v[1] as? String, mods: (v[2] as? NSNumber)?.intValue, glyph: (v[3] as? NSNumber)?.intValue) { item["keys"] = k }
+                    items.append(item)
                     n += 1
                 }
             }
@@ -97,6 +101,72 @@ enum Menus {
         // the press went through, the app is busy.
         if err == .success || err == .cannotComplete { return ["pressed": shown] }
         throw HelperError("couldn't press \"\(shown)\" (accessibility error \(err.rawValue))")
+    }
+
+    /// Several attributes of one element in one call; a missing one is nil.
+    static func many(_ el: AXUIElement, _ names: [String]) -> [Any?] {
+        var out: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(el, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &out) == .success,
+              let arr = out as? [Any], arr.count == names.count else { return names.map { AX.attr(el, $0) } }
+        // (a value that couldn't be read comes back as an AXValue holding the error)
+        return arr.map { v in CFGetTypeID(v as CFTypeRef) == AXValueGetTypeID() && AXValueGetType(v as! AXValue) == .axError ? nil : v }
+    }
+
+    /// A menu item's shortcut in the page's key form ("cmd+shift+r", "cmd+backspace"), or nil. Modifiers as in
+    /// AXAttributeConstants.h: none = command only, 1 shift, 2 option, 4 control, 8 = not even command.
+    static func shortcut(char: String?, mods: Int?, glyph: Int?) -> String? {
+        var key: String? = nil
+        if let c = char, c.unicodeScalars.count == 1, let u = c.unicodeScalars.first {
+            switch u.value {
+            case 0x20: key = "space"
+            case 0x08, 0x7F: key = "backspace"
+            case 0x0D: key = "return"
+            case 0x03: key = "enter"
+            case 0x09: key = "tab"
+            case 0x1B: key = "escape"
+            case 0xF700: key = "up"
+            case 0xF701: key = "down"
+            case 0xF702: key = "left"
+            case 0xF703: key = "right"
+            case 0xF704...0xF70F: key = "f\(u.value - 0xF704 + 1)"
+            case 0xF728: key = "forwarddelete"
+            case 0xF729: key = "home"
+            case 0xF72B: key = "end"
+            case 0xF72C: key = "pageup"
+            case 0xF72D: key = "pagedown"
+            case 0x21...0x7E: key = c.lowercased()
+            default: key = u.value >= 0xA0 && u.value < 0xF700 ? c.lowercased() : nil
+            }
+        }
+        if key == nil, let g = glyph {
+            switch g {
+            case 0x02: key = "tab"
+            case 0x04: key = "enter"
+            case 0x09: key = "space"
+            case 0x0A: key = "forwarddelete"
+            case 0x0B: key = "return"
+            case 0x17: key = "backspace"
+            case 0x1B: key = "escape"
+            case 0x62: key = "pageup"
+            case 0x64: key = "left"
+            case 0x65: key = "right"
+            case 0x66: key = "home"
+            case 0x68: key = "up"
+            case 0x69: key = "end"
+            case 0x6A: key = "down"
+            case 0x6B: key = "pagedown"
+            case 0x6F...0x7A: key = "f\(g - 0x6F + 1)"
+            default: key = nil
+            }
+        }
+        guard let key else { return nil }
+        let m = mods ?? 0
+        var parts: [String] = []
+        if m & 8 == 0 { parts.append("cmd") }
+        if m & 4 != 0 { parts.append("ctrl") }
+        if m & 2 != 0 { parts.append("alt") }
+        if m & 1 != 0 { parts.append("shift") }
+        return (parts + [key]).joined(separator: "+")
     }
 
     static func name(_ el: AXUIElement) -> String {

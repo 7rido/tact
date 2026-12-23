@@ -254,7 +254,8 @@
 <details id="memory" class="muted" style="margin-top:6px"><summary>Remembered tasks</summary><p class="hint">Tasks that went cleanly run again from memory, with no model and in a fraction of the time. Also by voice: "what do you remember?", "forget open the chart", "rename remembered task open the chart to chart please".</p>
 <div id="memlist"></div>
 <label style="display:block;margin-top:6px" title="Per app, Tact notes which shortcuts, menu commands and clicks worked (never what you type or anyone's name) and uses that with whichever AI plans; a way that always works runs at once, still asking first where it should. Kept in ~/.antdrive/learned.json."><input type="checkbox" id="learnon" checked> Learn what works in each app</label>
-<button id="learnforget" style="margin-top:4px" title="Empties ~/.antdrive/learned.json">Forget what Tact learned</button> <span id="learnmsg"></span>
+<label style="display:block;margin-top:6px" title="Tact knows the apps installed on this Mac (read from the apps' own files; no app is opened) and, while it is idle, reads the menus and shortcuts of apps that are already running, one at a time, without opening a menu. Never Tact itself, a password manager or anything in private mode. Kept in ~/.antdrive/menus."><input type="checkbox" id="learnapps" checked> Learn installed apps in the background</label>
+<button id="learnforget" style="margin-top:4px" title="Empties ~/.antdrive/learned.json and the menus learned in the background">Forget what Tact learned</button> <span id="learnmsg"></span>
 </details>
 <details id="agents" class="muted" style="margin-top:6px"><summary>Other AI apps on this Mac</summary><p class="hint">Let Claude Code and other AI apps on this Mac hand Tact a task. You still approve each one.</p>
 <label style="display:block;margin-top:4px" title="Claude Code, Claude Desktop and other MCP clients on this Mac can send Tact a task. Only this Mac (127.0.0.1), only with the key file; they can't approve anything."><input type="checkbox" id="mcpon"> Let AI agents on this Mac send me tasks</label>
@@ -1695,6 +1696,8 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
     (imageBlob ? `\nWhen you click by "coordinate", add "label":"<the name of what you click>", so the place is remembered for next time.` : "") +
     (memoryNote(task, obs) ? `\n${memoryNote(task, obs)}` : "") +
     (learnNote(task, obs) ? `\n${learnNote(task, obs)}` : "") + // (the same for every model: see learnNote)
+    (shortcutNote(task, obs) ? `\n${shortcutNote(task, obs)}` : "") + // (also the same for every model)
+    (appsNote(task, obs) ? `\n${appsNote(task, obs)}` : "") + // (only when the request names an app or a file type)
     (menuNote(obs) && !(extWouldPlan(!!imageBlob) && !EXT_TRUST()) ? `\n${menuNote(obs)}` : "") + // (those plans' menu steps would all ask)
     (obs.image?.crop === "window" && imageBlob && !imageNote ? `\nThe screenshot shows this app's window only (plus any open menu), not the whole screen.` : "") +
     (film.length ? `\nImages: the first ${film.length} ${film.length === 1 ? "is an earlier moment" : "are earlier moments"} of the whole screen, small, oldest first (${film.map((f) => (f.ago / 1000).toFixed(1) + " s").join(", ")} ago), so you can see what just moved. The LAST image is the screen now; "coordinate" means the last image only.` : "") +
@@ -1967,6 +1970,129 @@ for (const dir of ["/Applications", "/System/Applications", "/System/Application
     if (e.name.endsWith(".app")) { const n = e.name.slice(0, -4); installedApps.set(n.toLowerCase(), n); }
   })).catch(() => {});
 }
+// ---- the apps on this Mac, known in advance (helper apps_index, 0.17.10)
+// Every installed app's name, bundle id, version, categories, the file types and links it opens and
+// whether it can be scripted, read by the helper from Info.plist files only (no app is launched), once at
+// start and again while Tact is idle. Used to find an app by a nickname or a slip ("vs code", "calender"),
+// to name the apps that open a file type ("open the example report.pdf with ..."), and to give the planner
+// a short line about installed apps, only when a request names an app or a file type. With an older helper
+// or on Windows: the folder listing above only. Nothing here is personal; it is kept in memory only.
+let appIndex = []; // [{ name, names, bundle_id, version, categories, types, owns, schemes, scriptable }]
+let appIndexAvail = true, appIndexAt = 0;
+const APP_INDEX_MS = 10 * 60e3; // read again (cheap: the helper answers from memory while no app folder changed)
+const appsLearnOn = () => prefs.learnApps !== false;
+async function loadAppIndex() {
+  if (!appIndexAvail || onWindows() || !appsLearnOn()) return;
+  appIndexAt = Date.now();
+  const r = await helper.call("apps_index").catch((e) => { if (/unknown (cmd|command)/i.test(e?.message ?? "")) appIndexAvail = false; return null; });
+  if (!r) return;
+  if (!Array.isArray(r.apps)) { appIndexAvail = false; return; } // (a helper without the command)
+  const str = (v, n) => typeof v === "string" ? v.slice(0, n) : "";
+  const list = (v, n, m = 80) => Array.isArray(v) ? v.filter((x) => typeof x === "string" && x && x.length <= m).map((x) => x.toLowerCase()).slice(0, n) : [];
+  appIndex = r.apps.filter((a) => a && typeof a.name === "string" && a.name.trim() && a.name.length <= 80).slice(0, 2000).map((a) => ({
+    name: a.name.trim(), names: Array.isArray(a.names) ? a.names.filter((x) => typeof x === "string" && x.trim() && x.length <= 80).slice(0, 3) : [],
+    bundle_id: str(a.bundle_id, 160), version: str(a.version, 40), categories: list(a.categories, 3), types: list(a.types, 60), owns: list(a.owns, 30),
+    schemes: list(a.schemes, 10, 40), scriptable: a.scriptable === true }));
+  for (const a of appIndex) installedApps.set(a.name.toLowerCase(), a.name);
+}
+// What people call apps, by bundle id: names that are neither the app's own nor a word of it.
+const APP_NICKS = { "vs code": "com.microsoft.VSCode", vscode: "com.microsoft.VSCode", "visual studio": "com.microsoft.VSCode",
+  "system preferences": "com.apple.systempreferences", "system prefs": "com.apple.systempreferences", "mac settings": "com.apple.systempreferences",
+  itunes: "com.apple.Music", "apple music": "com.apple.Music", imessage: "com.apple.MobileSMS", texts: "com.apple.MobileSMS", sms: "com.apple.MobileSMS",
+  ical: "com.apple.iCal", "apple calendar": "com.apple.iCal", "apple mail": "com.apple.mail", "apple notes": "com.apple.Notes", "apple maps": "com.apple.Maps",
+  "apple photos": "com.apple.Photos", appstore: "com.apple.AppStore", "chrome browser": "com.google.Chrome", iterm: "com.googlecode.iterm2" };
+// Damerau-Levenshtein distance, stopping early past `max`.
+function editDist(a, b, max = 2) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    let row = max + 1;
+    for (let j = 1; j <= b.length; j++) {
+      const c = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      row = Math.min(row, d[i][j]);
+    }
+    if (row > max) return max + 1;
+  }
+  return d[a.length][b.length];
+}
+// An app of the index by what the user called it, when the folder names above didn't find it: a
+// nickname, another name in its Info.plist ("Code"), the end of its bundle id ("vscode"), the start of a
+// word of its name ("calc"), or one slip of a letter ("calender", "chorme"). Only when exactly one app
+// fits; otherwise null (the planner works it out).
+function indexApp(asked) {
+  const n = String(asked ?? "").toLowerCase().replace(/\.app$/, "").trim();
+  if (!n || n.length > 40 || !appIndex.length) return null;
+  const byId = (id) => appIndex.find((a) => a.bundle_id.toLowerCase() === String(id).toLowerCase())?.name ?? null;
+  if (APP_NICKS[n]) return byId(APP_NICKS[n]);
+  if (n in SITES || n.replace(/\.(com|org)$/, "") in SITES) return null; // ("gmail" is the site, not one slip from Mail)
+  const one = (hits) => { const names = [...new Set(hits.map((a) => a.name))]; return names.length === 1 ? names[0] : null; };
+  let hit = one(appIndex.filter((a) => a.names.some((x) => x.toLowerCase() === n)));
+  if (hit) return hit;
+  if (/^[a-z0-9]{3,}$/.test(n) && (hit = one(appIndex.filter((a) => a.bundle_id.split(".").pop().toLowerCase() === n)))) return hit;
+  const words = (a) => a.name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (n.length >= 4 && !/\s/.test(n) && (hit = one(appIndex.filter((a) => words(a).some((w) => w.startsWith(n)))))) return hit;
+  if (n.length < 5) return null;
+  // One slip: against the whole name, or one word of a longer name; the closest, and only one of them.
+  let best = 2, pool = [];
+  for (const a of appIndex) {
+    const whole = a.name.length >= 5 ? [editDist(n, a.name.toLowerCase(), 1)] : [];
+    const d = Math.min(2, ...whole, ...words(a).filter((w) => w.length >= 5).map((w) => editDist(n, w, 1)));
+    if (d < best) { best = d; pool = [a]; } else if (d === best) pool.push(a);
+  }
+  return best <= 1 ? one(pool) : null;
+}
+// The apps of this Mac that open a file type (".pdf", "pdf"), best first: those that own the type, then
+// those that name it, then those that open its whole kind (any picture, any text).
+const EXT_UTI = { pdf: ["com.adobe.pdf"], txt: ["public.plain-text"], text: ["public.plain-text"], md: ["net.daringfireball.markdown", "public.markdown"], markdown: ["net.daringfireball.markdown"],
+  rtf: ["public.rtf"], html: ["public.html"], htm: ["public.html"], csv: ["public.comma-separated-values-text"], json: ["public.json"], xml: ["public.xml"],
+  png: ["public.png"], jpg: ["public.jpeg"], jpeg: ["public.jpeg"], gif: ["com.compuserve.gif"], heic: ["public.heic"], tiff: ["public.tiff"], webp: ["org.webmproject.webp"], svg: ["public.svg-image"],
+  mp3: ["public.mp3"], m4a: ["com.apple.m4a-audio"], wav: ["com.microsoft.waveform-audio"], aiff: ["public.aiff-audio"], flac: ["org.xiph.flac"],
+  mp4: ["public.mpeg-4"], mov: ["com.apple.quicktime-movie"], m4v: ["com.apple.m4v-video"],
+  doc: ["com.microsoft.word.doc"], docx: ["org.openxmlformats.wordprocessingml.document"], xls: ["com.microsoft.excel.xls"], xlsx: ["org.openxmlformats.spreadsheetml.sheet"],
+  ppt: ["com.microsoft.powerpoint.ppt"], pptx: ["org.openxmlformats.presentationml.presentation"], pages: ["com.apple.iwork.pages.sec", "com.apple.iwork.pages.pages"],
+  numbers: ["com.apple.iwork.numbers.sffnumbers", "com.apple.iwork.numbers.numbers"], key: ["com.apple.iwork.keynote.sffkey", "com.apple.iwork.keynote.key"],
+  epub: ["org.idpf.epub-container"], zip: ["public.zip-archive"], ics: ["com.apple.ical.ics"], vcf: ["public.vcard"],
+  js: ["com.netscape.javascript-source"], ts: ["public.typescript-source", "com.microsoft.typescript"], py: ["public.python-script"], swift: ["public.swift-source"], sh: ["public.shell-script"], css: ["public.css"] };
+const EXT_KIND = { pdf: "", txt: "public.text", text: "public.text", md: "public.text", markdown: "public.text", rtf: "public.text", csv: "public.text", json: "public.text", xml: "public.text",
+  js: "public.source-code", ts: "public.source-code", py: "public.source-code", swift: "public.source-code", sh: "public.source-code", css: "public.source-code", html: "public.text",
+  png: "public.image", jpg: "public.image", jpeg: "public.image", gif: "public.image", heic: "public.image", tiff: "public.image", webp: "public.image", svg: "public.image",
+  mp3: "public.audio", m4a: "public.audio", wav: "public.audio", aiff: "public.audio", flac: "public.audio", mp4: "public.movie", mov: "public.movie", m4v: "public.movie" };
+function appsForType(ext, max = 5) {
+  const x = String(ext ?? "").toLowerCase().replace(/^\./, "");
+  if (!/^[a-z0-9]{1,8}$/.test(x) || !appIndex.length) return [];
+  const utis = EXT_UTI[x] ?? [], kind = EXT_KIND[x] ?? "";
+  // (source code is text too: an app that opens any text opens it)
+  const kinds = !kind ? [] : kind === "public.source-code" ? [kind, "public.text", "public.plain-text"] : [kind];
+  const score = (a) => a.owns.includes(x) || utis.some((u) => a.owns.includes(u)) ? 3 : a.types.includes(x) || utis.some((u) => a.types.includes(u)) ? 2 : kinds.some((k) => a.types.includes(k)) ? 1 : 0;
+  return appIndex.map((a) => ({ a, s: score(a) })).filter((o) => o.s > 0).sort((p, q) => q.s - p.s || p.a.name.length - q.a.name.length || (p.a.name < q.a.name ? -1 : 1))
+    .filter((o, i, arr) => arr.findIndex((y) => y.a.name === o.a.name) === i).slice(0, max).map((o) => o.a.name);
+}
+// The planner's short line about apps on this Mac, only when the request names an app or a file type,
+// or asks which apps there are. Never the whole list in every prompt.
+const FILE_TYPE_WORDS = /\b(pdf|csv|markdown|docx?|xlsx?|pptx?|png|jpe?g|heic|gif|mp3|mp4|mov|epub|json)\b/gi;
+function appsNote(task, obs) {
+  if (!appIndex.length || !appsLearnOn() || prefs.privateOn) return "";
+  const t = String(task ?? "").split("\n")[0], lines = [];
+  const exts = [...new Set([...t.matchAll(/(?:^|[\s"'(])[\w-]*\.([a-z0-9]{2,5})\b(?![\w.])/gi)].map((m) => m[1].toLowerCase()).filter((e) => EXT_UTI[e])
+    .concat([...t.matchAll(FILE_TYPE_WORDS)].map((m) => m[1].toLowerCase().replace(/^jpe?g$/, "jpg"))))].slice(0, 2);
+  for (const e of exts) { const apps = appsForType(e); if (apps.length) lines.push(`Apps on this Mac that open .${e} files, best first: ${apps.join(", ")} (to open a file in one: {"action":"files","op":"open","path":"~/…","with":"<app>"}).`); }
+  // Apps the request names (not the one in front): what they are and what they open.
+  const tl = ` ${t.toLowerCase().replace(/[^a-z0-9 ]+/g, " ")} `, front = String(obs?.app?.name ?? "").toLowerCase();
+  const named = appIndex.filter((a) => { const n = a.name.toLowerCase(); return n.length >= 3 && n !== front && tl.includes(` ${n} `); }).slice(0, 3);
+  for (const a of named) {
+    const opens = a.types.filter((x) => /^[a-z0-9]{1,6}$/.test(x)).slice(0, 8);
+    lines.push(`Installed: ${a.name} (${a.bundle_id}${a.version ? `, version ${a.version}` : ""}${a.categories[0] ? `, ${a.categories[0]}` : ""}${opens.length ? `, opens .${opens.join(" .")}` : ""}${a.scriptable ? ", scriptable" : ""}).`);
+  }
+  if (/\b(?:what|which) apps\b|\bapps (?:do i have|are installed|on (?:this|my) mac)\b|\binstalled apps\b/i.test(t)) {
+    const names = appIndex.map((a) => a.name).sort((p, q) => p.localeCompare(q));
+    let list = names.join(", "); if (list.length > 1500) list = `${list.slice(0, 1500).replace(/,[^,]*$/, "")}, …`;
+    lines.push(`Apps on this Mac (${names.length}): ${list}.`);
+  }
+  return lines.length ? maskSecretList(lines).join("\n") : "";
+}
 // "Chrome" -> "Google Chrome", "word" -> "Microsoft Word": exact, then a whole-word match, shortest wins.
 const SITES = { wikipedia: "https://www.wikipedia.org", youtube: "https://www.youtube.com", google: "https://www.google.com",
   gmail: "https://mail.google.com", github: "https://github.com", reddit: "https://www.reddit.com", amazon: "https://www.amazon.com",
@@ -2010,7 +2136,7 @@ function resolveApp(name) {
   if (installedApps.has(n)) return installedApps.get(n);
   const re = new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
   const hits = [...installedApps.keys()].filter((k) => re.test(k)).sort((a, b) => a.length - b.length);
-  return hits.length ? installedApps.get(hits[0]) : null;
+  return hits.length ? installedApps.get(hits[0]) : indexApp(n); // (then the index: a nickname, a slip of a letter)
 }
 function leadAction(task) {
   const t = task.trim();
@@ -2346,6 +2472,9 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
     if (!askedToQuit(quits, task, app)) return quits === "quit" ? `quit ${app || "the app"} (key ${a.text}): unsaved work there may be lost` : quits === "log out" ? `log out of the Mac (key ${a.text})` : `force quit: key ${a.text} (an app's unsaved work is lost)`;
   }
   if (a.action === "key" && RISKY_KEYS.test(String(a.text).replace(/super/i, "cmd"))) return `key ${a.text}`;
+  // A key this app's menus (or the built-in pack) say closes, deletes, sends or runs something: asked like that item.
+  const riskyKnown = a.action === "key" ? knownRiskyKey(a.text, planObs ?? lastObs, task) : null;
+  if (riskyKnown) return `key ${a.text} ("${String(riskyKnown).slice(0, 60)}")`;
   // A plan the model marked risky: every shortcut in it asks first (a send key went through unasked).
   // The user chose (Dec 18): keys that only move around run without asking, even in a risky plan.
   // An allowlist: any key not listed here still asks.
@@ -2354,6 +2483,8 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
   // A plain Delete / Backspace in a plan marked risky deletes the selection (a Calendar event went
   // without asking).
   if (a.action === "key" && planRisk && planRisk !== "none" && /^(delete|backspace|forward_delete|del)$/i.test(a.text ?? "")) return `${planRisk} (key ${a.text})`;
+  // A function key in a plan marked risky (F5 starts a program in an editor): asked too.
+  if (a.action === "key" && planRisk && planRisk !== "none" && /^f\d{1,2}$/i.test(String(a.text ?? "").trim())) return `${planRisk} (key ${a.text})`;
   if (a.action === "open_url") {
     // A site the user named ("open wikipedia ...") opens without asking; anything else is shown first.
     let host = ""; try { host = new URL(a.url).hostname.replace(/^www\./, ""); } catch { return `open ${a.url}`; }
@@ -2685,7 +2816,7 @@ function learnMenus(obs) {
     if (!rec) {
       rec = await desktop.fs.readFile(menuFile(b), "utf8").then((s) => JSON.parse(s)).catch(() => null);
       // (A list read by another helper version is read again: an older one read menus a newer one skips.)
-      if (!(rec && Array.isArray(rec.items) && Date.now() - (rec.savedAt ?? 0) < MENU_DAYS * 864e5 && rec.helper === hello.version)) rec = null;
+      if (!menuFresh(rec)) rec = null;
       if (rec) menuBook.set(b, rec);
     }
     const r = await helper.call("menus", { ...(rec?.version ? { known_version: rec.version } : {}), ...(target ? { target_pid: target.pid } : {}) })
@@ -2694,20 +2825,105 @@ function learnMenus(obs) {
     if (!Array.isArray(r.items)) { menusAvail = false; return; } // (a helper without the command)
     const key = r.bundle_id || b;
     menuChecked.add(key); // (the reply is for the app in front now, which may have changed)
-    const items = r.items.map((it) => (Array.isArray(it?.path) ? it.path : []).map((s) => maskSecrets(String(s)).slice(0, 80)))
-      .filter((p) => p.length >= 2 && !MENU_SKIP_TOP.test(p[0]) && !p.some((s) => /recent/i.test(s)) && !menuPersonal(p)).slice(0, 600);
-    const fresh = { app: String(r.app || app.name || ""), version: String(r.version ?? ""), helper: String(hello.version), items, savedAt: Date.now() };
-    menuBook.set(key, fresh);
-    await desktop.fs.mkdir(MENUS_DIR, { recursive: true }).catch(() => {});
-    await desktop.fs.writeFile(menuFile(key), JSON.stringify(fresh), "utf8").catch(() => {});
+    await storeMenus(r, key, app.name);
   })().catch(() => {});
+}
+// A list on disk still good to use: read by this helper version, within MENU_DAYS, and with its shortcuts
+// (a list from before shortcuts were read has no "keys": read again).
+const menuFresh = (rec) => !!rec && Array.isArray(rec.items) && Date.now() - (rec.savedAt ?? 0) < MENU_DAYS * 864e5 && rec.helper === hello.version
+  && !!rec.keys && typeof rec.keys === "object" && !Array.isArray(rec.keys);
+const MENU_KEY_RE = /^(?:(?:cmd|ctrl|alt|shift)\+){0,4}(?:[a-z0-9]|f\d{1,2}|space|tab|return|enter|escape|backspace|forwarddelete|home|end|pageup|pagedown|up|down|left|right|[=\-[\];',./`\\])$/;
+// The helper's reply, through the same rules as ever (no menu of the user's own things, nothing personal),
+// kept in memory and in ~/.antdrive/menus/<bundle id>.json with each item's shortcut ("Format > Show Ruler":
+// "cmd+r"). `idle`: learned while Tact was idle, ahead of use ("Forget what Tact learned" clears those).
+async function storeMenus(r, key, name = "", { idle = false } = {}) {
+  const keys = Object.create(null), items = [];
+  for (const it of r.items) {
+    const p = (Array.isArray(it?.path) ? it.path : []).map((x) => maskSecrets(String(x)).slice(0, 80));
+    if (p.length < 2 || MENU_SKIP_TOP.test(p[0]) || p.some((x) => /recent/i.test(x)) || menuPersonal(p)) continue;
+    if (items.length >= 600) break;
+    items.push(p);
+    const k = typeof it.keys === "string" ? normKey(it.keys.toLowerCase()) : "";
+    if (k && MENU_KEY_RE.test(k)) keys[p.join(" > ")] = k;
+  }
+  const fresh = { app: String(r.app || name || "").slice(0, 80), version: String(r.version ?? "").slice(0, 60), helper: String(hello.version), items, keys, savedAt: Date.now(), ...(idle ? { idle: true } : {}) };
+  menuBook.set(key, fresh);
+  await desktop.fs.mkdir(MENUS_DIR, { recursive: true }).catch(() => {});
+  await desktop.fs.writeFile(menuFile(key), JSON.stringify(fresh), "utf8").catch(() => {});
+  return fresh;
+}
+// A shortcut as the Mac shows it: "cmd+shift+r" -> "⇧⌘R".
+const KEY_GLYPH = { backspace: "⌫", forwarddelete: "⌦", return: "↩", enter: "⌤", escape: "⎋", tab: "⇥", space: "Space", left: "←", right: "→", up: "↑", down: "↓", pageup: "⇞", pagedown: "⇟", home: "↖", end: "↘" };
+function keyGlyphs(k) {
+  const parts = String(k ?? "").split("+"), key = parts.pop() ?? "";
+  const mods = ["ctrl", "alt", "shift", "cmd"].filter((x) => parts.includes(x)).map((x) => ({ ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘" })[x]).join("");
+  return mods + (KEY_GLYPH[key] ?? (/^f\d+$/.test(key) ? key.toUpperCase() : key.toUpperCase()));
+}
+
+// ---- menus learned ahead of time, while Tact is idle
+// With no task, no listening (beyond waiting for the wake phrase), no question and nothing else for idleLearn.ms, Tact reads the menu bar (with
+// its shortcuts) of ONE app that is already running and not yet known at this app version and helper
+// version, through accessibility only (the same "menus" read as above: no menu opens, nothing is clicked,
+// no app is opened or brought forward). Never Tact or Claude, never an always-hidden app, nothing in private
+// mode (the helper leaves those out too). Kept in the same menus cache, marked idle, so the planner and the
+// instant commands know "Format > Show Ruler (⌘R)" before the app was ever used with Tact.
+const idleLearn = { ms: 30e3, every: 1e3, since: Date.now(), avail: true, busy: false, tried: new Set(), reads: 0 };
+const idleBusy = () => agent.running || (listening && awake()) || !!heardTimer || agentAsking || !!countdownState || !!sendState || !!demo || selfTest.running || $("confirm").classList.contains("show");
+async function idleLearnTick() {
+  if (!appsLearnOn() || !idleLearn.avail || !menusAvail || onWindows() || testRun || prefs.privateOn || hello.permissions?.accessibility === false) return;
+  if (idleBusy() || idleLearn.busy) { idleLearn.since = Date.now(); return; }
+  if (Date.now() - idleLearn.since < idleLearn.ms) return;
+  idleLearn.busy = true;
+  try {
+    if (appIndexAvail && Date.now() - appIndexAt > APP_INDEX_MS) await loadAppIndex(); // (the index too: cheap when nothing changed)
+    const r = await helper.call("apps_running").catch((e) => { if (/unknown (cmd|command)/i.test(e?.message ?? "")) idleLearn.avail = false; return null; });
+    if (!r) return;
+    if (!Array.isArray(r.apps)) { idleLearn.avail = false; return; } // (a helper without the command: once a session)
+    let pick = null;
+    for (const a of r.apps) {
+      const b = String(a?.bundle_id ?? ""), v = String(a?.version ?? "");
+      if (!/^[\w.-]{1,120}$/.test(b) || !(Number(a.pid) > 0) || idleLearn.tried.has(`${b} ${v}`)) continue;
+      let rec = menuBook.get(b);
+      if (!rec) { rec = await desktop.fs.readFile(menuFile(b), "utf8").then((x) => JSON.parse(x)).catch(() => null); if (menuFresh(rec)) menuBook.set(b, rec); }
+      if (menuFresh(rec) && rec.version === v) { idleLearn.tried.add(`${b} ${v}`); continue; } // known at this version already
+      pick = { b, v, pid: Number(a.pid), name: String(a.name ?? "") }; break;
+    }
+    if (!pick || idleBusy() || prefs.privateOn || !appsLearnOn()) return; // (looked again right before reading)
+    idleLearn.tried.add(`${pick.b} ${pick.v}`);
+    const m = await helper.call("menus", { target_pid: pick.pid }).catch(() => null);
+    if (!m || m.same || m.private || m.own || !Array.isArray(m.items) || (m.bundle_id && m.bundle_id !== pick.b) || prefs.privateOn) return;
+    await storeMenus(m, pick.b, pick.name, { idle: true });
+    menuChecked.add(pick.b); idleLearn.reads++;
+    ui.log(`learned the menus of ${maskSecrets(String(m.app || pick.name)).slice(0, 40)} ahead of time (${m.items.length} items)`);
+  } finally { idleLearn.busy = false; idleLearn.since = Date.now(); } // (one app per idle stretch)
+}
+function idleLearnLoop() { setTimeout(() => { idleLearnTick().catch(() => {}).finally(idleLearnLoop); }, idleLearn.every); }
+// The app's menus from the cache into memory (before an instant command looks at them): quick, no helper call.
+const menuNone = new Set(); // bundle ids with no list in the cache, looked up this session
+async function menusLoad(obs) {
+  const b = obs?.app?.bundle_id;
+  if (!menusAvail || !b || obs.app.private || obs.app.own || menuBook.has(b) || menuNone.has(b) || !/^[\w.-]{1,120}$/.test(String(b))) return;
+  const rec = await desktop.fs.readFile(menuFile(b), "utf8").then((x) => JSON.parse(x)).catch(() => null);
+  if (menuFresh(rec)) { if (!menuBook.has(b)) menuBook.set(b, rec); } else menuNone.add(b);
+}
+// "Forget what Tact learned": the menus learned while idle go too (those read while the app was used stay).
+async function forgetIdleMenus() {
+  for (const [b, rec] of [...menuBook]) if (rec?.idle) { menuBook.delete(b); menuChecked.delete(b); await desktop.fs.writeFile(menuFile(b), "{}", "utf8").catch(() => {}); }
+  const names = await desktop.fs.readdir(MENUS_DIR).catch(() => []);
+  for (const e of Array.isArray(names) ? names : []) {
+    const f = `${MENUS_DIR}/${String(e?.name ?? e)}`;
+    if (!/\.json$/.test(f)) continue;
+    const rec = await desktop.fs.readFile(f, "utf8").then((x) => JSON.parse(x)).catch(() => null);
+    if (rec?.idle) await desktop.fs.writeFile(f, "{}", "utf8").catch(() => {});
+  }
+  idleLearn.tried.clear();
 }
 // The menu commands of the app in front, for the planner: grouped by menu, cut to MENU_NOTE_CHARS.
 function menuNote(obs) {
   const rec = menusAvail && obs?.app?.bundle_id && !obs.app.private ? menuBook.get(obs.app.bundle_id) : null;
   if (!rec?.items?.length) return "";
   const groups = new Map();
-  for (const p of rec.items) { if (MENU_SKIP_TOP.test(p[0]) || menuPersonal(p)) continue; if (!groups.has(p[0])) groups.set(p[0], []); groups.get(p[0]).push(p.slice(1).join(" > ")); }
+  for (const p of rec.items) { if (MENU_SKIP_TOP.test(p[0]) || menuPersonal(p)) continue; if (!groups.has(p[0])) groups.set(p[0], []); const k = rec.keys?.[p.join(" > ")]; groups.get(p[0]).push(p.slice(1).join(" > ") + (k ? ` (${keyGlyphs(k)})` : "")); }
   const lines = [];
   let size = 0;
   for (const [top, its] of groups) {
@@ -2718,7 +2934,7 @@ function menuNote(obs) {
   }
   const ex = rec.items.find((p) => /export|new|open/i.test(p[p.length - 1])) ?? rec.items[0];
   return `Menu commands of ${rec.app || obs.app.name}, each one step with nothing to open first ({"action":"menu","path":${JSON.stringify(ex.join(" > "))}}; ` +
-    `write the path exactly as listed, menu > item; an item may be greyed out right now):\n${maskSecretList(lines).join("\n")}`;
+    `write the path exactly as listed, menu > item, without the shortcut in brackets; an item may be greyed out right now):\n${maskSecretList(lines).join("\n")}`;
 }
 // What the planner is told it can run from memory as one step ({"action":"recall"}): tasks done before
 // in the app in front that share a word with this request.
@@ -2983,7 +3199,7 @@ function learnNote(task, obs) {
 // skill that started in an app that can be learned, with no typing in it.
 function learnTask(m, say) {
   const app = m.learnApp, intent = m.intent;
-  if (!LEARN_ON() || !app || m.noKeep || m.fileRead || m.dry || m.guide || m.tactic || m.corrected) return false;
+  if (!LEARN_ON() || !app || m.noKeep || m.fileRead || m.dry || m.guide || m.tactic || m.corrected || m.shortcut) return false;
   if (/^(Okay, I didn't do that|Stopped|You took over|The screen kept changing)/.test(String(say ?? ""))) return false; // (a no or a stop says nothing about the way)
   if (m.skill) { learnOutcome(app, m.skill.intent, m.skill.steps, !!m.skill.ok, { risk: m.skill.risk, ms: m.actMs }); return true; }
   if (m.macroRun) { if (intent && m.macroRun.steps) learnOutcome(app, intent, m.macroRun.steps, m.macroRun.ok, { ms: m.actMs }); return !!intent; }
@@ -3003,6 +3219,175 @@ function learnTask(m, say) {
 // Remembered task steps ({do, el, check}) as learned steps, when every one can be kept.
 const macroLearnSteps = (mac, b) => { const ss = (mac?.steps ?? []).map((st) => learnStepOf(st.do, st.el, st.check, b)?.step); return ss.length && ss.length <= 4 && ss.every(Boolean) ? ss : null; };
 learned = cleanLearned(await desktop.fs.readFile(LEARNED, "utf8").catch(() => ""));
+
+// ---- keyboard shortcuts known in advance
+// The commonly documented shortcuts of Apple's own apps and a few big ones, written here as data: per app
+// (bundle id) the words a request may use ("show sidebar|hide sidebar"), the keys, and a risk for the ones
+// that close, delete, send or quit, so they always ask first. Only a seed: what Tact learned on this Mac
+// comes first, then what it read from the app's own menus (which also replaces an entry whose keys the
+// menus give to something else), then this. "*": the Mac's own, in any app. (Written fresh for Tact.)
+//   [words, keys, risk]
+const SHORTCUT_PACK = {
+  "*": [["quit|quit app|quit the app", "cmd+q", "other"], ["hide app|hide this app", "cmd+h"], ["hide others|hide other apps", "cmd+alt+h"],
+    ["settings|preferences|app settings", "cmd+,"], ["full screen|enter full screen|exit full screen|toggle full screen", "cmd+ctrl+f"], ["find", "cmd+f"], ["print", "cmd+p"], ["save", "cmd+s"]],
+  "com.apple.finder": [["new finder window|new window", "cmd+n"], ["new folder", "cmd+shift+n"], ["get info|show info", "cmd+i"], ["duplicate", "cmd+d"],
+    ["make alias", "cmd+ctrl+a"], ["go to folder", "cmd+shift+g"], ["go to home folder|home folder", "cmd+shift+h"], ["go to desktop|desktop folder", "cmd+shift+d"],
+    ["go to downloads|downloads folder", "cmd+alt+l"], ["go to applications|applications folder", "cmd+shift+a"], ["go to documents|documents folder", "cmd+shift+o"],
+    ["go to utilities|utilities folder", "cmd+shift+u"], ["go to icloud drive|icloud drive", "cmd+shift+i"], ["go to airdrop|airdrop", "cmd+shift+r"], ["connect to server", "cmd+k"],
+    ["show hidden files|hide hidden files", "cmd+shift+."], ["as icons|icon view", "cmd+1"], ["as list|list view", "cmd+2"], ["as columns|column view", "cmd+3"], ["as gallery|gallery view", "cmd+4"],
+    ["show path bar|hide path bar", "cmd+alt+p"], ["show sidebar|hide sidebar", "cmd+ctrl+s"], ["show status bar|hide status bar", "cmd+/"], ["show view options|view options", "cmd+j"],
+    ["quick look", "space"], ["enclosing folder|parent folder|go up", "cmd+up"], ["move to trash", "cmd+backspace", "delete"], ["empty trash", "cmd+shift+backspace", "delete"], ["eject", "cmd+e", "other"]],
+  "com.apple.Safari": [["new window", "cmd+n"], ["new private window|private window", "cmd+shift+n"], ["reopen closed tab|reopen last closed tab", "cmd+shift+t"],
+    ["show sidebar|hide sidebar", "cmd+shift+l"], ["show all tabs|tab overview", "cmd+shift+\\"], ["add bookmark|bookmark page", "cmd+d"], ["show bookmarks|edit bookmarks", "cmd+alt+b"],
+    ["show history", "cmd+y"], ["show downloads", "cmd+alt+l"], ["show reader|hide reader|reader view", "cmd+shift+r"], ["address bar|focus address bar|go to address bar", "cmd+l"],
+    ["find on page", "cmd+f"], ["home page|go home", "cmd+shift+h"], ["close window", "cmd+shift+w", "other"]],
+  "com.google.Chrome": [["new window", "cmd+n"], ["new incognito window|incognito window", "cmd+shift+n"], ["reopen closed tab|reopen last closed tab", "cmd+shift+t"],
+    ["show bookmarks bar|hide bookmarks bar|bookmarks bar", "cmd+shift+b"], ["bookmark page|add bookmark", "cmd+d"], ["bookmark manager", "cmd+alt+b"], ["show history", "cmd+y"],
+    ["show downloads", "cmd+shift+j"], ["developer tools|dev tools", "cmd+alt+i"], ["javascript console", "cmd+alt+j"], ["view source|page source", "cmd+alt+u"],
+    ["clear browsing data", "cmd+shift+backspace", "delete"], ["address bar|focus address bar|go to address bar", "cmd+l"], ["find on page", "cmd+f"], ["close window", "cmd+shift+w", "other"]],
+  "com.apple.mail": [["new message|new email|compose", "cmd+n"], ["reply", "cmd+r", "other"], ["reply all", "cmd+shift+r", "other"], ["forward", "cmd+shift+f", "other"],
+    ["send|send message|send email", "cmd+shift+d", "send"], ["get mail|check mail|get new mail", "cmd+shift+n"], ["mark as read|mark as unread", "cmd+shift+u"], ["flag|flag message", "cmd+shift+l"],
+    ["move to junk|junk", "cmd+shift+j", "other"], ["delete message", "backspace", "delete"], ["archive|archive message", "cmd+ctrl+a", "other"], ["search mail", "cmd+alt+f"],
+    ["go to inbox|show inbox", "cmd+1"], ["show mailbox list|hide mailbox list", "cmd+shift+m"], ["attach file|add attachment", "cmd+shift+a"]],
+  "com.apple.Notes": [["new note", "cmd+n"], ["new folder", "cmd+shift+n"], ["bold", "cmd+b"], ["italic", "cmd+i"], ["underline", "cmd+u"], ["title", "cmd+shift+t"],
+    ["heading", "cmd+shift+h"], ["subheading", "cmd+shift+j"], ["body", "cmd+shift+b"], ["monostyled", "cmd+shift+m"], ["checklist", "cmd+shift+l"], ["mark as checked", "cmd+shift+u"],
+    ["insert table|table", "cmd+alt+t"], ["bulleted list", "cmd+shift+7"], ["dashed list", "cmd+shift+8"], ["numbered list", "cmd+shift+9"], ["search notes", "cmd+alt+f"],
+    ["show folders|hide folders", "cmd+alt+s"], ["delete note", "backspace", "delete"]],
+  "com.apple.TextEdit": [["new document", "cmd+n"], ["save as|duplicate", "cmd+shift+s"], ["bold", "cmd+b"], ["italic", "cmd+i"], ["underline", "cmd+u"], ["show fonts", "cmd+t"],
+    ["show colors", "cmd+shift+c"], ["show ruler|hide ruler", "cmd+r"], ["make plain text|make rich text", "cmd+shift+t"], ["align left", "cmd+shift+["], ["align center|center text", "cmd+shift+\\"],
+    ["align right", "cmd+shift+]"], ["find and replace", "cmd+alt+f"], ["check spelling", "cmd+;"], ["show spelling and grammar", "cmd+shift+;"]],
+  "com.apple.Preview": [["zoom to fit", "cmd+9"], ["rotate left", "cmd+l"], ["rotate right", "cmd+r"], ["show markup toolbar|markup toolbar", "cmd+shift+a"], ["hide sidebar", "cmd+alt+1"],
+    ["show thumbnails|thumbnails", "cmd+alt+2"], ["table of contents", "cmd+alt+3"], ["highlight", "cmd+ctrl+h"], ["adjust color", "cmd+alt+c"], ["show inspector|inspector", "cmd+i"],
+    ["go to page", "cmd+alt+g"], ["slideshow", "cmd+shift+f"]],
+  "com.apple.MobileSMS": [["new message|new conversation", "cmd+n"], ["delete conversation", "cmd+backspace", "delete"], ["show details|details", "cmd+i"],
+    ["next conversation", "ctrl+tab"], ["previous conversation", "ctrl+shift+tab"]],
+  "com.apple.iCal": [["new event", "cmd+n"], ["new calendar", "cmd+alt+n"], ["go to today|today", "cmd+t"], ["go to date", "cmd+shift+t"], ["day view", "cmd+1"], ["week view", "cmd+2"],
+    ["month view", "cmd+3"], ["year view", "cmd+4"], ["refresh calendars", "cmd+r"], ["show event info|event info", "cmd+i"], ["delete event", "backspace", "delete"]],
+  "com.apple.systempreferences": [["search settings", "cmd+f"]],
+  "com.apple.Terminal": [["new window", "cmd+n"], ["clear screen|clear scrollback", "cmd+k"], ["split pane", "cmd+d"], ["show inspector", "cmd+i"], ["interrupt|stop the command", "ctrl+c", "other"]],
+  "com.apple.Music": [["play|pause|play pause", "space"], ["next song|next track", "cmd+right"], ["previous song|previous track", "cmd+left"], ["volume up", "cmd+up"], ["volume down", "cmd+down"],
+    ["go to current song|current song", "cmd+l"], ["new playlist", "cmd+n"], ["show equalizer|equalizer", "cmd+alt+e"]],
+  "com.apple.Photos": [["new album", "cmd+n"], ["new smart album", "cmd+alt+n"], ["import", "cmd+shift+i"], ["rotate counterclockwise|rotate left", "cmd+r"], ["rotate clockwise|rotate right", "cmd+alt+r"],
+    ["favorite|add to favorites", "."], ["hide photo", "cmd+l", "other"], ["delete photo", "backspace", "delete"], ["show info|get info", "cmd+i"], ["duplicate", "cmd+d"], ["export", "cmd+shift+e"]],
+  "com.microsoft.VSCode": [["command palette", "cmd+shift+p"], ["quick open|go to file", "cmd+p"], ["toggle sidebar|show sidebar|hide sidebar", "cmd+b"], ["toggle terminal|show terminal|integrated terminal", "ctrl+`"],
+    ["new file", "cmd+n"], ["save all", "cmd+alt+s"], ["find in files|search in files", "cmd+shift+f"], ["replace", "cmd+alt+f"], ["go to line", "ctrl+g"], ["go to symbol", "cmd+shift+o"],
+    ["go to definition", "f12"], ["rename symbol", "f2"], ["format document", "alt+shift+f"], ["toggle comment|comment line", "cmd+/"], ["split editor", "cmd+\\"], ["reopen closed editor", "cmd+shift+t"],
+    ["show explorer|explorer", "cmd+shift+e"], ["source control|show source control", "ctrl+shift+g"], ["extensions|show extensions", "cmd+shift+x"], ["show problems|problems panel", "cmd+shift+m"],
+    ["markdown preview|open preview", "cmd+shift+v"], ["start debugging", "f5", "other"], ["run without debugging", "ctrl+f5", "other"]],
+  "com.tinyspeck.slackmacgap": [["jump to|quick switcher|switch conversation", "cmd+k"], ["search slack", "cmd+g"], ["new message|compose", "cmd+n"], ["all unreads|unreads", "cmd+shift+a"],
+    ["threads|show threads", "cmd+shift+t"], ["mentions|activity", "cmd+shift+m"], ["direct messages", "cmd+shift+k"], ["previous channel", "cmd+["], ["set status", "cmd+shift+y"],
+    ["mark all as read|mark all read", "shift+escape", "other"], ["upload file", "cmd+u", "other"], ["start huddle|huddle", "cmd+shift+h", "other"]],
+};
+const SC_RISKS = new Set(["other", "delete", "send", "submit", "account", "purchase"]);
+const packCache = new Map();
+function packFor(b) {
+  if (packCache.has(b)) return packCache.get(b);
+  const out = [...(SHORTCUT_PACK[b] ?? []), ...(SHORTCUT_PACK[b] ? SHORTCUT_PACK["*"] : [])].map(([w, k, r]) => ({ words: w.split("|"), keys: normKey(k), risk: SC_RISKS.has(r) ? r : "" }));
+  packCache.set(b, out);
+  return out;
+}
+// A request's words, and a menu item's or an entry's, compared the same way: no little words, no "…".
+const SC_LITTLE = /\b(the|a|an|this|that|my|it|its|current|selected)\b/g;
+const scKey = (t) => String(t ?? "").toLowerCase().replace(/…|\.\.\./g, " ").replace(/&/g, " and ").replace(/[^a-z0-9 ]+/g, " ").replace(SC_LITTLE, " ").replace(/\s+/g, " ").trim();
+const scTask = (task) => scKey(String(task ?? "").split("\n")[0].trim().replace(/[.!?]+$/, "").replace(LEAD_IN, "").replace(/^please\s+/i, "").replace(/[,\s]+(?:please|for me|now)$/i, ""));
+// Keys and items that close, delete, send or quit: asked first, always.
+const SC_RISKY_WORDS = /\b(quit|close|clear|revert|reset|discard|erase|empty|restart|shut ?down|log ?out|sign ?out|install|uninstall|update|overwrite|replace all|leave|force|kill|terminate|interrupt|run|debug|upload|huddle|call|junk|archive|eject)\b/i;
+const scRisky = (label, keys) => RISKY_LABEL.test(String(label ?? "")) || SC_RISKY_WORDS.test(String(label ?? "")) || RISKY_KEYS.test(String(keys ?? "")) || !!quitKey(String(keys ?? "")) || /^cmd\+(w|q)$/i.test(String(keys ?? ""));
+// A planned key that IS a menu item of the app in front (its menus say so) is asked about exactly when that
+// item pressed as a menu step would be (Edit > Delete Line, ⇧⌘K), and a pack entry that deletes or sends
+// (Chrome's clear browsing data, Mail's send) always. Not a quitting key, which has its own rule (asked unless
+// the user asked to quit). Returns what it does, or null. (The instant path is stricter: scRisky.)
+const menuItemAsks = (path, obs, task) => { const leaf = path[path.length - 1] ?? "";
+  return riskyClickLabel(leaf, "MenuItem", obs) || signupLabel({ label: leaf, role: "MenuItem" }) || path.slice(0, -1).some((x) => RISKY_LABEL.test(x) || SECURITY_LABEL.test(x)) || !!unaskedChange(leaf, "MenuItem", task); };
+function knownRiskyKey(k, obs, task = "") {
+  const b = obs?.app?.bundle_id, key = normKey(String(k ?? "").toLowerCase());
+  // (keys with a modifier, and function keys: a bare Delete or Return has rules of its own, and in a text it only edits)
+  if (!b || !key || quitKey(key) || !(/\+/.test(key) || /^f\d{1,2}$/.test(key))) return null;
+  const rec = menuBook.get(b);
+  const path = rec?.keys ? Object.entries(rec.keys).find(([p, kk]) => kk === key && menuItemAsks(p.split(" > "), obs, task))?.[0] : null;
+  if (path) return path;
+  if (rec?.keys && menuItemOfKeys(rec, key)) return null; // (this version's menus say what the key does, and it's harmless)
+  const e = packFor(b).find((x) => x.keys === key && ["delete", "send", "submit", "account", "purchase"].includes(x.risk));
+  return e ? e.words[0] : null;
+}
+// What these keys would do in this version of the app, by its own menus: the item they belong to, or null.
+const menuItemOfKeys = (rec, keys) => rec?.keys ? Object.entries(rec.keys).find(([, k]) => k === keys)?.[0] ?? null : null;
+// The planner's lines about shortcuts for this request in the app in front, at most 6 and the same for every
+// model: learned on this Mac first, then from its menus, then the pack. Only those sharing a word with the
+// request (a word other than show, new, open and the like).
+const SC_STOP = new Set("the a an to of in on for and with my this that it please can you could me i do get let lets want would like some us our".split(" "));
+const SC_GENERIC = new Set("show hide new open view toggle add turn on off go make close set up".split(" "));
+function shortcutNote(task, obs) {
+  try {
+    const app = obs?.app, b = String(app?.bundle_id ?? "");
+    if (!/^[\w.-]{1,120}$/.test(b) || app.private || app.own || onWindows() || selfTest.running) return "";
+    const tw = new Set(wordsOf(String(task ?? "").split("\n")[0]).filter((w) => !SC_STOP.has(w)));
+    if (!tw.size) return "";
+    const fits = (txt) => { const hit = [...new Set(wordsOf(txt))].filter((w) => tw.has(w)); return hit.some((w) => !SC_GENERIC.has(w)) ? hit.length : 0; };
+    const asks = (k) => { try { return !!stepRisk({ action: "key", text: k }, obs, "none", String(task ?? "")); } catch { return true; } }; // (as a planned step would be)
+    const out = [], seen = new Set();
+    const add = (line, k, grp, n) => { if (k && seen.has(k)) return; if (k) seen.add(k); out.push({ line, grp, n }); };
+    const r = LEARN_ON() ? appRec(b) : null;
+    if (r) for (const [intent, it] of Object.entries(r.intents)) {
+      const n = fits(intent); if (!n) continue;
+      const best = Object.values(it.methods).filter((me) => me.ok >= 1 && me.ok > me.fail && me.steps.every((st) => st.action === "key" || st.action === "menu")).sort((x, y) => (y.ok - y.fail) - (x.ok - x.fail))[0];
+      if (!best) continue;
+      const k = best.steps.length === 1 && best.steps[0].action === "key" ? best.steps[0].text : null;
+      add(`- ${intent}: ${methodWords(best.steps)}${k ? ` (${keyGlyphs(k)})` : ""}, learned on this Mac (${best.ok}/${best.ok + best.fail} ok)`, k, 0, n);
+    }
+    const rec = menusAvail ? menuBook.get(b) : null;
+    if (rec?.keys) for (const p of rec.items) {
+      const k = rec.keys[p.join(" > ")];
+      if (!k || MENU_SKIP_TOP.test(p[0]) || menuPersonal(p)) continue;
+      const n = fits(p[p.length - 1]); if (!n) continue;
+      add(`- ${p.join(" > ")} (${keyGlyphs(k)}): key ${k}${asks(k) ? " (asks first)" : ""}, from its menus`, k, 1, n);
+    }
+    for (const e of packFor(b)) {
+      const n = fits(e.words.join(" ")); if (!n) continue;
+      const owner = menuItemOfKeys(rec, e.keys);
+      if (owner && !e.words.some((w) => scKey(w) === scKey(owner.split(" > ").pop()))) continue; // (its menus give these keys to something else)
+      add(`- ${e.words[0]} (${keyGlyphs(e.keys)}): key ${e.keys}${asks(e.keys) ? " (asks first)" : ""}, a common shortcut`, e.keys, 2, n);
+    }
+    if (!out.length) return "";
+    out.sort((x, y) => x.grp - y.grp || y.n - x.n);
+    return `Keyboard shortcuts in ${maskSecrets(String(app.name ?? "this app")).slice(0, 60)} that fit this request (learned on this Mac first, then read from its menus, then commonly documented; ` +
+      `each one is a {"action":"key","text":"..."} step, and one marked "asks first" is asked about first):\n${maskSecretList(out.slice(0, 6).map((o) => o.line)).join("\n")}`;
+  } catch { return ""; }
+}
+// An exact match as an instant command: the request is a menu item of the app in front ("show the ruler" =
+// Format > Show Ruler) or an entry of the pack ("bold"), with nothing else in it. Run like a learned skill:
+// each step through stepRisk, and a risky one (close, delete, send, quit) always asks first. Not when Tact
+// learned something for these words in this app (that is the planner's to use), when two menu items fit,
+// or for words that mean something else to Tact or move content (undo, paste …).
+const SC_NEVER = /^(?:undo|redo|paste|cut|copy|select all|paste and match style|again|repeat|stop|cancel|done|help|yes|no)\b/;
+function shortcutFor(task, obs) {
+  try {
+    const app = obs?.app, b = String(app?.bundle_id ?? "");
+    if (!/^[\w.-]{1,120}$/.test(b) || app.private || app.own || onWindows() || selfTest.running || /[\r\n]/.test(String(task ?? "").trim())) return null;
+    const k = scTask(task);
+    if (!k || k.split(" ").length > 6 || SC_NEVER.test(k) || NO_KEEP_RE.test(String(task))) return null;
+    const intent = intentOf(task, obs);
+    if (LEARN_ON() && intent && appRec(b)?.intents[intent]) return null;
+    const rec = menusAvail ? menuBook.get(b) : null;
+    if (rec?.items?.length) {
+      const uniq = [...new Map(rec.items.filter((p) => p.length >= 2 && !MENU_SKIP_TOP.test(p[0]) && !menuPersonal(p) && scKey(p[p.length - 1]) === k).map((p) => [p.join(" > "), p])).values()];
+      const keyed = uniq.filter((p) => rec.keys?.[p.join(" > ")]);
+      const p = uniq.length === 1 ? uniq[0] : keyed.length === 1 ? keyed[0] : null;
+      if (p) {
+        const path = p.join(" > "), keys = rec.keys?.[path] ?? "";
+        return { source: "menu", say: p[p.length - 1].replace(/…$/, ""), label: `${path}${keys ? ` (${keyGlyphs(keys)})` : ""}`, steps: [{ action: "menu", path }], risk: scRisky(p[p.length - 1], keys) ? "other" : "none" };
+      }
+      if (uniq.length > 1) return null;
+    }
+    const e = packFor(b).find((x) => x.words.some((w) => scKey(w) === k));
+    // (a bare key, Space or Delete or ".", lands wherever the focus is: typed into a field, or deleting a letter. The planner.)
+    if (!e || !(/\+/.test(e.keys) || /^f\d{1,2}$/.test(e.keys))) return null;
+    const owner = menuItemOfKeys(rec, e.keys);
+    if (owner && scKey(owner.split(" > ").pop()) !== k) return null; // (this version's menus give those keys to something else)
+    return { source: "pack", say: e.words.find((w) => scKey(w) === k) ?? e.words[0], label: `${e.words[0]} (${keyGlyphs(e.keys)})`, steps: [{ action: "key", text: e.keys }],
+      risk: e.risk || (scRisky(e.words[0], e.keys) ? "other" : "none") };
+  } catch { return null; }
+}
 
 // ---- places learned in each app and site
 // A control the accessibility tree doesn't name (chart buttons, canvas tools, images) is found from a
@@ -3301,7 +3686,12 @@ $("typeslow").onchange = (e) => { prefs.typeOneByOne = e.target.checked; applyCu
 // Tact's own cursor, budding out of the button (Mac helper 0.17.3+; on unless turned off): pushPill's `cursor`.
 $("learnon").checked = prefs.learnWhat !== false;
 $("learnon").onchange = (e) => { prefs.learnWhat = e.target.checked; savePrefs(); };
-$("learnforget").onclick = async () => { await forgetLearned(); $("learnmsg").textContent = "Forgotten."; ui.log("forgot what Tact learned in each app"); };
+$("learnforget").onclick = async () => { await forgetLearned(); await forgetIdleMenus(); $("learnmsg").textContent = "Forgotten."; ui.log("forgot what Tact learned in each app, and the menus learned in the background"); };
+$("learnapps").checked = appsLearnOn();
+$("learnapps").onchange = (e) => { prefs.learnApps = e.target.checked; savePrefs(); if (e.target.checked) loadAppIndex(); };
+// The apps on this Mac, and their menus while idle (both in the background: nothing waits for them).
+loadAppIndex().catch(() => {});
+idleLearnLoop();
 $("budcursor").checked = prefs.budCursor !== false;
 $("budcursor").onchange = (e) => { prefs.budCursor = e.target.checked; savePrefs(); pushPill(); };
 $("cursor").onchange = async () => {
@@ -3420,6 +3810,7 @@ Finder for finding, reading, creating, moving, copying and renaming files.
      "copy" works the same way; to rename, move with "to":"<the new path>"
  {"do":{"action":"files","op":"trash","path":"~/Desktop/old.txt"}}              to the Trash (the user is asked); nothing is ever deleted outright
  {"do":{"action":"files","op":"open","path":"~/Documents/todo.txt"}}            opens a document in its app; "reveal" shows any item in Finder
+   (add "with":"<an installed app>" to open it in that app instead of the default one)
 - Paths start with ~/ . Only the home folder is open to you: not ~/Library, not hidden (dot) files or folders, not files that hold keys
   or passwords. Apps, scripts and link files are never opened or made. There is no way to run commands.
 - list, find, read and info only tell you something. Make one of them the LAST step of a chunk and end it with "done": false:
@@ -3698,7 +4089,7 @@ and "display": "next" or "main" moves it to another screen. Use it when the user
 out of their way. When they mean a button in an app, act in that app as usual.
 You CAN switch some of your own settings: {"do":{"action":"tact_setting","name":"live view","on":true}}. Only these names:
 "long plans", "screen reading", "window pictures", "live view", "quick start", "wake phrase", "fastest speed", "button hidden",
-"button snapping", "learning". "wake phrase" only on, "live view" and "learning" only off: the other way is the user's own switch. Use it when
+"button snapping", "learning", "learn installed apps". "wake phrase" only on, "live view", "learning" and "learn installed apps" only off: the other way is the user's own switch. Use it when
 the user asks for one of them. Never anything else: file access, the Chrome connection, a trusted
 planner and the like are switched only by the user themselves, in Settings or with their own words ("turn on file access").
 You CAN stop listening too, so never say you can't mute or switch yourself off: {"do":{"action":"quiet"}} stops
@@ -3906,6 +4297,8 @@ function tactSetting(name, on) {
   if (n === "button hidden") { prefs.pillHidden = !!on; savePrefs(); pushPill(); return on ? "My button is hidden: it comes back while I work or ask." : "My button is showing."; }
   // Learning what works in each app: only OFF (on, it would keep more about what the user does).
   if (n === "learning" || n === "learn what works") { if (on) return null; prefs.learnWhat = false; savePrefs(); $("learnon").checked = false; return "I've stopped learning what works in each app."; }
+  // Learning installed apps in the background: only OFF too.
+  if (n === "learn installed apps" || n === "background learning" || n === "learn apps") { if (on) return null; prefs.learnApps = false; savePrefs(); $("learnapps").checked = false; return "I've stopped learning installed apps in the background."; }
   if (n === "button snapping" && PILL_17) { prefs.pillSnap = !!on; savePrefs(); applyA11y(); return on ? "My button snaps to the sides again." : "My button stays wherever you put it."; }
   return null;
 }
@@ -4543,6 +4936,8 @@ const agent = {
     return said();
   },
   async runAction(a, planObs, planRisk, m) {
+    // An app named another way than its folder name ("VS Code", "Calender"): the installed app's own name.
+    if (a.action === "open_app" && typeof a.name === "string" && !installedApps.has(a.name.toLowerCase().trim())) { const real = indexApp(a.name); if (real) a.name = real; }
     if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
     if (this.guiding) throw new StopTask("Guide mode never clicks or types.");
     noteTyped(typedValueOf(a)); // before anything is logged: an ask or a refusal can quote it
@@ -4697,6 +5092,7 @@ const agent = {
   },
 
   async run(task, spec = null) {
+    idleLearn.since = Date.now(); // (not idle: menus are learned ahead of time only after a quiet stretch)
     if (!this.running) { this.voiceTurn = voiceTurn; } voiceTurn = null;
     setWatch(true); // (straight away: the task's first waits listen for the screen settling)
     // A key belongs in the helper's box, not in a sentence to Tact: a sentence is logged and
@@ -4964,6 +5360,27 @@ const agent = {
         obs = await observe({ image: false });
       }
 
+      // A known shortcut: the whole request is exactly a menu item of this app (read ahead of time or in use)
+      // or a commonly documented shortcut of it ("show the ruler", "bold"). It runs now with no model, like a
+      // learned skill: through stepRisk, and a risky one always asks first. If it doesn't go through, planning
+      // takes over from here. (Not recorded as learned: nothing checked that it worked.)
+      if (!say && !m.macro && !m.tactic && !m.skill && !interrupted) await menusLoad(obs); // (the app's menus from the cache, if not read yet)
+      const known = !say && !m.macro && !m.tactic && !m.skill && !interrupted && !isShown && !m.noKeep && !selfTest.running ? shortcutFor(task, obs) : null;
+      if (known) {
+        m.shortcut = { source: known.source, label: known.label };
+        ui.status(`Known shortcut: ${known.label.slice(0, 60)}…`);
+        const did = [];
+        const done = await this.skillRun(known, m, did).catch((e) => { if (e instanceof StopTask) throw e; return false; });
+        if (done === "said") { interrupted = true; m.shortcut = null; history.push(saidOver("the known shortcut", did)); }
+        else if (done) { say = `Done: ${known.say}.`; ui.log(`known shortcut, no model: ${known.label} (${known.source === "menu" ? "its menus" : "a common shortcut"})`); }
+        else {
+          m.shortcut = null; if (did.length) m.learnPartial = true;
+          ui.log("the known shortcut didn't go through; planning instead");
+          history.push(`- The known shortcut (${known.label}) didn't work this time${did.length ? `; already done: ${did.join("; ")}` : ""}. Plan from here.`);
+        }
+        obs = await observe({ image: false });
+      }
+
       // Pieces: a leading part of the request that ran cleanly before ("open the ETH chart, then …")
       // replays from memory with no model, one after another; the model plans only what is left.
       // When every part was remembered, the whole request ran with no model, and is remembered whole.
@@ -5191,7 +5608,7 @@ const agent = {
           if (a.action === "tact_setting") {
             const said = tactSetting(a.name, a.on);
             await logAction({ tact_setting: String(a.name ?? "").slice(0, 40), on: !!a.on, ok: !!said });
-            if (!said) { failed = `step ${n} tact_setting: "${String(a.name ?? "").slice(0, 40)}" isn't one Tact may switch itself`; history.push(`- tact_setting FAILED: only ${PLANNER_SETTINGS.join(", ")}, fastest speed, button hidden, button snapping, learning (off only)`); return; }
+            if (!said) { failed = `step ${n} tact_setting: "${String(a.name ?? "").slice(0, 40)}" isn't one Tact may switch itself`; history.push(`- tact_setting FAILED: only ${PLANNER_SETTINGS.join(", ")}, fastest speed, button hidden, button snapping, learning (off only), learn installed apps (off only)`); return; }
             m.steps++; if (m.firstActionAt == null) m.firstActionAt = now() - m.start;
             trace.push({ do: a }); history.push(`- tact_setting ok: ${said}`); lookSaid.push(said); return;
           }
@@ -7075,7 +7492,7 @@ function speculate(text) {
   // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
   if (!CONVERSATION || agent.running || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
   if (guideFor(text) || dryFor(text)) return; // guide and dry-run plans are drawn, not run
-  if (tactic(text, lastObs) || leadAction(text) || splitLead(text, lastObs) || macros[macroKey(text)] || skillFor(text, lastObs)) return; // those are instant anyway (a plan made now would repeat the first part)
+  if (tactic(text, lastObs) || leadAction(text) || splitLead(text, lastObs) || macros[macroKey(text)] || skillFor(text, lastObs) || shortcutFor(text, lastObs)) return; // those are instant anyway (a plan made now would repeat the first part)
   const task = pendingWrap(text);
   const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {
