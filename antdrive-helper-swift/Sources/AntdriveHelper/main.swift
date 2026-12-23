@@ -78,6 +78,7 @@ func handle(_ line: String) {
             "impl": "swift",
             "permissions": Permissions.status(),
             "screen": Screen.main(),
+            "on_device_model": OnDeviceModel.available, // (macOS 26's on-device model: only reported for now)
         ])
     case "request_permission":
         let name = args["name"] as? String ?? ""
@@ -425,6 +426,13 @@ func handle(_ line: String) {
             do { Out.ok(id: id, try Menus.read(pid: pid, knownVersion: known)) }
             catch { Out.error(id: id, code: "menus_failed", message: "\(error)") }
         }
+    case "apps_index":
+        // Installed apps from their Info.plists (AppIndex.swift); never launches one. Off the command loop.
+        let force = args["force"] as? Bool ?? false
+        DispatchQueue.global(qos: .utility).async { Out.ok(id: id, AppIndex.list(force: force)) }
+    case "apps_running":
+        // Regular apps running now (not Tact, Claude, always-hidden or private-mode apps), for learning menus while idle.
+        Out.ok(id: id, AppIndex.running())
     case "release_target":
         // Out-of-sight work is over: the covered app is told it is inactive again (which it always was).
         actQueue.async { Hands.releaseBelief(); Out.ok(id: id, [:]) }

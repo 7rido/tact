@@ -8,7 +8,7 @@
 //   {"action":"files","op":"mkdir","path":...}
 //   {"action":"files","op":"move"|"copy","from":<path or list>,"to":<path> | "to_dir":<folder>}
 //   {"action":"files","op":"trash","path":<path or list>}
-//   {"action":"files","op":"open"|"reveal","path":...}
+//   {"action":"files","op":"open"|"reveal","path":...}     ("open" may name the app: "with": "Preview")
 // "dry": true on write, mkdir, move, copy or trash runs every check and reports what would happen,
 // and changes nothing. The app uses it to word its question to the user; tests use it to try the
 // limits without anything at stake.
@@ -222,6 +222,28 @@ enum Files {
                 guard folder || (openable.contains(ext) && !isExecutableFile(u)) else {
                     throw HelperError("files: I only open documents, pictures, sound, video and folders, not \(ext.isEmpty ? "this kind of file" : "." + ext + " files") (they can run things). Use \"reveal\" to show it in Finder for the user to open")
                 }
+            }
+            // "with": a named app instead of the default one ("open the report with Preview"), under open_app's
+            // rules: never an always-hidden app, never one private mode leaves out, only an installed app.
+            if op == "open", let w = (a["with"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !w.isEmpty {
+                if Privacy.hiddenApp(named: w) { throw HelperError("files: " + Privacy.hiddenRefusal) }
+                guard let app = Apps.resolve(w) else { throw HelperError("files: no app called \"\(w)\" is installed") }
+                if Privacy.isAlwaysHidden(app.bundleID) || !Privacy.allows(app.bundleID) { throw HelperError("files: \(app.name) is private: not shared with Tact") }
+                // The app picks what a file does: never a terminal or a script runner, never a file marked as a
+                // program (whatever its name), and only an app that names this file type itself in its Info.plist.
+                if AppIndex.runsThings(app.bundleID) { throw HelperError("files: \(app.name) runs what it opens; I don't open files with it") }
+                if !isDir(u), let p = (try? fm.attributesOfItem(atPath: u.path))?[.posixPermissions] as? NSNumber, p.intValue & 0o111 != 0 {
+                    throw HelperError("files: \(tilde(u.path)) is marked as a program; I open it only with its default app (\"open\" without \"with\")")
+                }
+                if !AppIndex.declares(app.url, fileExtension: u.pathExtension) {
+                    throw HelperError("files: \(app.name) doesn't list .\(u.pathExtension.lowercased()) files among those it opens")
+                }
+                if dry { return ["dry": true, "would": "open", "path": tilde(u.path), "with": app.name] } // (every check, nothing opened)
+                let done = DispatchSemaphore(value: 0)
+                var failure: Error? = nil
+                NSWorkspace.shared.open([u], withApplicationAt: app.url, configuration: NSWorkspace.OpenConfiguration()) { _, e in failure = e; done.signal() }
+                guard done.wait(timeout: .now() + 10) == .success, failure == nil else { throw HelperError("files: couldn't open \(tilde(u.path)) with \(app.name)") }
+                return ["opened": tilde(u.path), "with": app.name]
             }
             var ok = false
             DispatchQueue.main.sync { if op == "reveal" { NSWorkspace.shared.activateFileViewerSelecting([u]); ok = true } else { ok = NSWorkspace.shared.open(u) } }

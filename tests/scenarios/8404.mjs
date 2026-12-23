@@ -67,10 +67,10 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
   t("Edit > Paste in a terminal asks first", r.asked.some((q) => /run a command in Terminal/.test(q)) && r.moves.length === 0, JSON.stringify(r.asked));
 
   // 4. Saved books: a newer version is read again, an expired one too, the same version is not.
-  const helper = process.env.HELPER_VERSION; // (a list records the helper that read it: one from another helper is read again)
-  globalThis.__files.set(file("com.example.viewer"), JSON.stringify({ helper, app: "Example Viewer", version: "3.0 30", items: [["View", "Old Item"]], savedAt: Date.now() - DAY }));
-  globalThis.__files.set(file("com.example.old"), JSON.stringify({ helper, app: "Example Old", version: "1.0 1", items: [["File", "Stale Item"]], savedAt: Date.now() - 30 * DAY }));
-  globalThis.__files.set(file("com.example.same"), JSON.stringify({ helper, app: "Example Same", version: "5.0 5", items: [["Tools", "Kept Item"]], savedAt: Date.now() - DAY }));
+  const helper = process.env.HELPER_VERSION, keys = {}; // (a list records the helper that read it: one from another helper is read again; and its shortcuts: one without is read again)
+  globalThis.__files.set(file("com.example.viewer"), JSON.stringify({ helper, app: "Example Viewer", version: "3.0 30", items: [["View", "Old Item"]], keys, savedAt: Date.now() - DAY }));
+  globalThis.__files.set(file("com.example.old"), JSON.stringify({ helper, app: "Example Old", version: "1.0 1", items: [["File", "Stale Item"]], keys, savedAt: Date.now() - 30 * DAY }));
+  globalThis.__files.set(file("com.example.same"), JSON.stringify({ helper, app: "Example Same", version: "5.0 5", items: [["Tools", "Kept Item"]], keys, savedAt: Date.now() - DAY }));
   const visit = async (bundle) => { front = bundle; globalThis.__obsHook = appObs(bundle); const n = calls(); await run(`look at the ${bundle.split(".").pop()} example`); return (globalThis.__menusCalls ?? []).slice(n); };
   let c = await visit("com.example.viewer");
   const viewer = JSON.parse(globalThis.__files.get(file("com.example.viewer")));
