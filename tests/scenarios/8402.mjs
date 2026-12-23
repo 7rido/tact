@@ -25,7 +25,7 @@ export default async (ctx) => {
     const v0 = globalThis.__verifies ?? 0; globalThis.__stats = null;
     const timer = yes ? setInterval(() => emit("pill_click", { button: "yes" }), 200) : null;
     const t0 = Date.now();
-    if (k >= words.length) throw new Error("9912: more tasks than words (a repeated task would run from memory)");
+    if (k >= words.length) throw new Error("8402: more tasks than words (a repeated task would run from memory)");
     try { await a.run(`tidy the example list ${words[k++]}`); while (a.running) await sleep(10); } finally { if (timer) clearInterval(timer); }
     const ms = Date.now() - t0;
     await sleep(800); // (a done-check in the background has come back by now)
