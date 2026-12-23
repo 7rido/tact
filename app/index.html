@@ -631,6 +631,7 @@ async function observe(opts) {
   if (opts?.ocr) obs.ocrTried = true;
   if (obs.timings_ms?.ocr) { readStats.ms += obs.timings_ms.ocr; readStats.n++; } // time spent reading pixels as text
   obs = await chromeLook(obs);
+  obs.at = now(); // (how old a look is: see lookAge)
   lastObs = obs;
   return obs;
 }
@@ -699,6 +700,108 @@ function staleTarget(a, planObs) {
     if (r.stale) return r.stale;
   }
   return null;
+}
+
+// A yes covers the screen it was given for, nothing else. (The idea is TerpPilot's, Apache 2.0:
+// its pilot.py reads the window before asking and again after the approval, and drops the approval
+// when they differ; its aim() looks once more just before a click on a page.) aimSnap(a, planObs)
+// is what a step is aimed at in the newest look: the app, the window (its title with numbers left
+// out, so an unread count isn't another window), a dialog or sheet, each control it aims at (role,
+// name, place), words read from the pixels it aims at, the control and pixels under a spot it aims
+// at (and where the window is), the site in a browser's address field, and for a key that acts on
+// the selection (Delete, Backspace, Return) what is focused or selected. aimMoved(before, after)
+// says, masked, what changed between two of them, or "".
+const SELECTION_KEY = /^(?:(?:cmd|super|ctrl|control|alt|option|shift|fn)\+)*(?:delete|backspace|forward_delete|del|return|enter)$/i;
+const lookAge = (o) => o?.at ? now() - o.at : Infinity;
+const QUICK_LOOK_MS = 300; // a look younger than this is as good as a new one
+// The site a browser shows, from its address field ("" when there is none to read).
+const ADDRESS_FIELD = /address|url|location|smart search|search or enter|omnibox/i;
+function siteShown(o) {
+  if (!BROWSER_APP.test(o?.app?.name ?? "")) return "";
+  const f = (o?.elements ?? []).find((e) => ADDRESS_FIELD.test(e.label ?? "") && e.value && !/\s/.test(String(e.value).trim()));
+  if (!f) return "";
+  const v = String(f.value).trim();
+  try { const h = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`).hostname.replace(/^www\./, ""); return h.includes(".") ? h : ""; } catch { return ""; }
+}
+function aimPoint(a, planObs) {
+  const s = /^s\d+$/.test(a.element ?? "") ? planObs?.seen?.find((w) => w.id === a.element) : null;
+  if (s && Array.isArray(s.frame)) return [s.frame[0] + s.frame[2] / 2, s.frame[1] + s.frame[3] / 2];
+  if (Array.isArray(a.point) && a.point.length === 2) return a.point;
+  if (Array.isArray(a.zoom_coordinate) && lastZoom) return [lastZoom.origin[0] + a.zoom_coordinate[0] * lastZoom.to_screen, lastZoom.origin[1] + a.zoom_coordinate[1] * lastZoom.to_screen];
+  if (Array.isArray(a.coordinate) && a.coordinate.length === 2) return [imgOrigin[0] + a.coordinate[0] * toScreen, imgOrigin[1] + a.coordinate[1] * toScreen];
+  return null;
+}
+async function aimSnap(a, planObs) {
+  const o = lastObs ?? planObs ?? {};
+  const els = o.elements ?? [];
+  const pick = (e) => e ? { id: e.id, role: e.role, label: e.label ?? "", value: e.value, frame: e.frame } : null;
+  const targets = [];
+  for (const id of [a.element, a.start_element]) {
+    if (!id || /^s\d+$/.test(id)) continue;
+    const r = remapElement(id, planObs);
+    targets.push(r.element ? pick(els.find((e) => e.id === r.element)) : null);
+  }
+  const p = aimPoint(a, planObs);
+  let under = null;
+  if (p) for (const e of els) {
+    const f = e.frame; if (!Array.isArray(f) || p[0] < f[0] || p[1] < f[1] || p[0] > f[0] + f[2] || p[1] > f[1] + f[3]) continue;
+    if (!under || f[2] * f[3] < under.frame[2] * under.frame[3]) under = e;
+  }
+  const sig = p ? (await helper.call("region_sig", { rect: [p[0] - 30, p[1] - 30, 60, 60], ...(target ? { target_pid: target.pid } : {}) }).catch(() => null))?.sig ?? null : null;
+  const onSelection = (a.action === "key" && SELECTION_KEY.test(String(a.text ?? "").trim())) || (a.action === "type" && !a.element && /\n$/.test(a.text ?? ""));
+  // (the page reads "selected" too, for a helper that reports it; the Mac helper reports "focused" only)
+  const sel = onSelection ? els.filter((e) => e.focused || e.selected).map((e) => ({ role: e.role, label: e.label ?? "", value: String(e.value ?? "").slice(0, 200) })) : null;
+  // Words read from the pixels that it aims at, as the plan saw them.
+  const words = [a.element, a.start_element].filter((id) => /^s\d+$/.test(id ?? "")).map((id) => planObs?.seen?.find((w) => w.id === id)).filter((w) => w && Array.isArray(w.frame)).map((w) => ({ text: w.text, frame: w.frame }));
+  return { app: o.app?.pid ?? o.app?.name ?? null, appName: o.app?.name ?? "", title: String(o.window?.title ?? "").replace(/\d+/g, "#").trim(), modal: o.window?.modal ?? null,
+    site: siteShown(o), targets, words, spot: p ? { at: p, under: pick(under), sig, win: JSON.stringify(o.window?.frame ?? null) } : null, sel };
+}
+function aimMoved(b, n) {
+  const q = (t) => `"${maskSecrets(String(t ?? "")).slice(0, 40)}"`;
+  const nameOf = (e) => e.label ? e.label : /^(Row|Cell)$/.test(e.role) ? String(e.value ?? "") : "";
+  const said = (e) => nameOf(e) ? q(nameOf(e)) : `the unlabeled ${e.role}`;
+  const mid = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];
+  const near = (f, g) => Array.isArray(f) && Array.isArray(g) && [0, 1].every((i) => Math.abs(mid(f)[i] - mid(g)[i]) <= Math.max(8, Math.min(f[i + 2], g[i + 2]) / 2));
+  if (b.app != null && n.app != null && b.app !== n.app) return `the front app is now ${q(n.appName)}`;
+  if (b.title !== n.title) return "another window or tab is showing";
+  if (n.modal && !b.modal) return `a ${n.modal === "sheet" ? "sheet" : "dialog"} came up`;
+  if (b.site && n.site && b.site !== n.site) return `another site is showing (${q(n.site)})`;
+  const els = lastObs?.elements ?? [];
+  for (const t of b.targets) {
+    if (!t) continue;
+    const there = /^c\d+_\d+$/.test(t.id ?? "") ? els.some((e) => e.id === t.id && e.role === t.role && (e.label ?? "") === t.label)
+      : els.some((e) => e.role === t.role && nameOf(e) === nameOf(t) && near(e.frame, t.frame));
+    if (!there) return `${said(t)} is no longer where it was`;
+  }
+  // (only when the new look read the pixels too: with words read off the screen turned off there are none to compare)
+  if (b.words.length && lastObs?.seen?.length) for (const w of b.words) {
+    if (!lastObs.seen.some((x) => normName(x.text) === normName(w.text) && near(x.frame, w.frame))) return `the words ${q(w.text)} are no longer where they were`;
+  }
+  if (b.spot && n.spot) {
+    if (b.spot.win !== n.spot.win) return "the window moved";
+    const u = b.spot.under, v = n.spot.under;
+    if ((u?.role ?? "") !== (v?.role ?? "") || (u ? nameOf(u) : "") !== (v ? nameOf(v) : "")) return `what is at that spot changed${u ? ` (it was ${said(u)})` : ""}`;
+    // Pixels there: a caret or a small animation changes a cell or two; something else shown there changes many.
+    if (Array.isArray(b.spot.sig) && Array.isArray(n.spot.sig) && b.spot.sig.length === n.spot.sig.length && b.spot.sig.filter((x, i) => Math.abs(x - n.spot.sig[i]) > 24).length > b.spot.sig.length / 4)
+      return "what is drawn at that spot changed";
+  }
+  if (b.sel && n.sel) {
+    const key = (s) => s.map((e) => `${e.role}\0${e.label}\0${e.value}`).sort().join("\n");
+    if (key(b.sel) !== key(n.sel)) return n.sel.length ? `now ${said(n.sel[0])} is selected` : `${b.sel.length ? said(b.sel[0]) : "what was selected"} is no longer selected`;
+  }
+  return "";
+}
+// Just before a click with no ask (a page in a browser): the newest look, compared with the plan's.
+// A different app in front (not one this task opened), a dialog or sheet that came up over the
+// page, or another site in the address field (another tab, or the page went elsewhere): why,
+// masked, or "".
+function coveredWhy(planObs, o, opened = "") {
+  const app = o?.app?.name ?? "", was = planObs?.app?.name ?? "";
+  if (app && was && app !== was && app.toLowerCase() !== String(opened ?? "").toLowerCase()) return `the front app is now "${maskSecrets(app).slice(0, 60)}"`;
+  if (o?.window?.modal && !planObs?.window?.modal) return `a ${o.window.modal === "sheet" ? "sheet" : "dialog"} came up over it`;
+  const site = siteShown(o), was2 = siteShown(planObs);
+  if (site && was2 && site !== was2) return `another site is showing ("${maskSecrets(site).slice(0, 60)}")`;
+  return "";
 }
 
 let lastZoom = null; // { origin: [x, y] screen pt, to_screen, width, height, region }
@@ -810,6 +913,94 @@ function checkPasses(check, obs) {
     const words = a.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
     return words.length >= 2 && words.every((w) => hay.includes(w));
   });
+}
+// ------------------------------------------------------------------ the plan's own proof of done
+// The end line may carry checks that Tact judges itself from the screen's text, instead of asking a
+// model whether the task is done (~0.5 s or more). An idea from TerpPilot (github.com/OnlyTerp/TerpPilot,
+// Apache 2.0: its TerpPilot.shows, Window.holds and the "fresh" test in run); rewritten here.
+//   "expect":[{"shows":"text"},{"gone":"text"},{"value":{"field":"Name","is":"Ada"}},{"address":"example.com/x"}]
+// Strict on purpose: the exact words (no "all the words somewhere" as for a step's check), one field
+// by that name, an address only from the browser's own address field. Anything else, or a check of
+// another kind, makes the whole list unusable: then the task is checked as before.
+const EXPECT_RULE = `- Proof of done (optional): when "done" is true you may add "expect" to the end line, 1-3 checks
+  that are true only once the task worked and were NOT true before you started (not just the text you typed):
+  {"end":true,"done":true,"say":"...","expect":[{"shows":"Draft saved"},{"gone":"Untitled 3"},{"value":{"field":"Name","is":"Ada"}},{"address":"example.com/orders"}]}
+  shows/gone: exact words in the screen's text; value: a field's label and its value; address: part of the
+  browser's address. The app checks them on screen itself, which is quicker. Leave expect out when nothing on screen proves it.`;
+// (ADDRESS_FIELD: the address bar's names, defined above.)
+const expectText = (s) => normText(s).trim().replace(/^["']|["']$/g, "").replace(/[.:]+$/, "").trim();
+function expectList(end) {
+  const xs = end?.expect;
+  if (!Array.isArray(xs) || !xs.length || xs.length > 4) return null;
+  const ok = (x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x) || Object.keys(x).length !== 1) return false;
+    if ("shows" in x || "gone" in x) { const s = x.shows ?? x.gone; return typeof s === "string" && expectText(s).length >= 3; }
+    if ("address" in x) return typeof x.address === "string" && x.address.trim().length >= 4;
+    if ("value" in x) { const v = x.value; return !!v && typeof v === "object" && typeof v.field === "string" && normName(v.field).length >= 1 && typeof v.is === "string"; }
+    return false;
+  };
+  return xs.every(ok) ? xs : null;
+}
+// The screen's words, as checkPasses reads them; noSeen: without the words read from the pixels.
+const screenHay = (obs, noSeen = false) => normText([obs.app?.name, obs.window?.title, obs.window?.path, ...(obs.texts ?? []),
+  ...obs.elements.flatMap((e) => [e.label, e.value]), ...(noSeen ? [] : (obs.seen ?? []).map((w) => w.text))].filter(Boolean).join("\n"));
+const bareAddress = (s) => String(s ?? "").trim().toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+function expectHolds(x, obs, noSeen = false) {
+  if (!obs) return false;
+  if ("shows" in x) return screenHay(obs, noSeen).includes(expectText(x.shows));
+  if ("gone" in x) return !screenHay(obs, noSeen).includes(expectText(x.gone));
+  if ("value" in x) {
+    const want = normName(x.value.field);
+    const fields = obs.elements.filter((e) => FIELD_ROLES.has(String(e.role ?? "").replace(/^AX/, "")) && normName(e.label ?? "") === want);
+    return fields.length === 1 && expectText(fields[0].value ?? "") === expectText(x.value.is);
+  }
+  if ("address" in x) {
+    if (!BROWSER_APP.test(obs.app?.name ?? "")) return false;
+    const want = bareAddress(x.address);
+    const have = [obs.web?.host, ...obs.elements.filter((e) => /^(AX)?(TextField|ComboBox|SearchField)$/.test(e.role ?? "") && ADDRESS_FIELD.test(e.label ?? "")).map((e) => e.value)]
+      .filter((v) => typeof v === "string" && v.trim()).map(bareAddress);
+    return have.some((h) => h.includes(want));
+  }
+  return false;
+}
+// Judged by looking again until they hold: up to 1.5 s, or on a web page up to 4 s, ending once the
+// page has held still for 0.7 s (after 1.3 s). One look only when once is set. They count as proof only
+// if at least one of them did NOT hold at the task's first look (first): text that was already there
+// proves nothing. So only in the app that was in front then, and only with the same kind of look (the
+// first look may have had no Chrome connection's text, or no words read from the pixels): another app's
+// text may have been there all along. A "gone" check also needs two looks in a row that agree (a page
+// between two screens shows neither). -> { ok, why, looks }
+async function judgeExpect(checks, first, { web = false, once = false, ocr = false, signal = null } = {}) {
+  if (!checks?.length) return { ok: false, why: "none", looks: 0 };
+  if (checks.every((x) => expectHolds(x, first))) return { ok: false, why: "already true at the start", looks: 0 };
+  const stop = () => !!signal?.aborted;
+  const firstApp = String(first?.app?.name ?? "").toLowerCase();
+  const gones = checks.some((x) => "gone" in x);
+  const sig = (o) => `${o.app?.name}\0${o.window?.title}\0${(o.texts ?? []).slice(0, 40).join("\u0001")}\0${o.elements.slice(0, 80).map((e) => `${e.role}:${e.label ?? ""}=${e.value ?? ""}`).join("\u0001")}`.replace(/\d+/g, "#"); // (a clock running is not news)
+  const t0 = handsClock();
+  let looks = 0, last = "", still = t0, heldBefore = "", why = "not on screen";
+  for (;;) {
+    let o = await observe({ image: false }); looks++;
+    if (ocr && !checks.every((x) => expectHolds(x, o))) o = await observe({ image: false, ocr: true });
+    const s = sig(o), t = handsClock();
+    if (s !== last) { last = s; still = t; }
+    if (stop()) return { ok: false, why: "stopped", looks };
+    const sameApp = String(o.app?.name ?? "").toLowerCase() === firstApp;
+    if (!sameApp) return { ok: false, why: "the app in front isn't the one at the start", looks };
+    if (o.web && !first?.web) return { ok: false, why: "the first look had no Chrome connection", looks };
+    if (checks.every((x) => expectHolds(x, o))) {
+      // Fresh: not true at the first look; a word read from the pixels counts only if the first look read them too.
+      const pixelsThen = !!first?.ocrTried || !!first?.seen?.length;
+      const fresh = checks.filter((x) => !expectHolds(x, first) && (pixelsThen || expectHolds(x, o, true)));
+      if (!fresh.length) return { ok: false, why: "already true at the start", looks };
+      if (!gones || heldBefore === s) return { ok: true, looks };
+      heldBefore = s; why = "not settled";
+    } else { heldBefore = ""; why = "not on screen"; }
+    if (once && (!heldBefore || looks >= 2)) return { ok: false, why, looks };
+    const el = t - t0;
+    if (web ? el > 4000 || (el > 1300 && t - still > 700) : el > 1500) return { ok: false, why, looks };
+    await helper.once("screen_settled", 150, signal);
+  }
 }
 // ------------------------------------------------------------------ targets found by name
 // {"find":"Export"} or {"find":{"label":"Save","role":"Button","nth":2}} in place of "element": the
@@ -964,6 +1155,7 @@ How to plan:
   text. Ask for a screenshot only for pictures, canvas or unlabeled UI.
 - The last step's check is taken as proof that the task is done: make it something only true when
   it is done (the submitted-result text, the new file name in the right folder).
+${EXPECT_RULE}
 - Files in Finder, by keyboard (predictable, no screenshot needed):
   go to any folder: open_app Finder, key cmd+shift+g, type the path ("~/Folder/Sub"), key Return;
   the window title is then the folder's name. Select an item: type its name quickly (type-select)
@@ -1034,7 +1226,7 @@ async function plannerTextFresh(appName, visual) {
   const mine = await userNotes(appName);
   const bg = target ? OUT_RULE() : BACKGROUND_RULE();
   if (!base) return [SYSTEM_PROMPT, LATE_RULE(), LIVE_RULE(), mine, bg, SPEED_RULE(), priv].filter(Boolean).join("\n\n");
-  return [base.trim(), LATE_RULE(), LIVE_RULE(), vis?.trim(), tips?.trim() && `Tips:\n${tips.trim()}`, app?.trim() && `Tips for ${appName}:\n${app.trim()}`, mine, bg, SPEED_RULE(), priv, SAFETY_RULES]
+  return [base.trim(), LATE_RULE(), LIVE_RULE(), vis?.trim(), tips?.trim() && `Tips:\n${tips.trim()}`, app?.trim() && `Tips for ${appName}:\n${app.trim()}`, mine, bg, EXPECT_RULE, SPEED_RULE(), priv, SAFETY_RULES]
     .filter(Boolean).join("\n\n");
 }
 // The user's own notes live apart from the planner tips (~/.antdrive/notes/<App>.md and
@@ -1489,11 +1681,13 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
   const visual = !!imageBlob || VISUAL_TASK.test(task) || visualFirst(obs);
   const lesson = lessonNote(task);
   if (m && lesson) m.lesson = true;
+  learnMenus(obs); // (in the background: this plan uses what is known already)
   const talk = convoText();
   const prompt = `${await plannerText(obs.app?.name, visual)}\n\n${TALK_RULE}\n\n${SELF_RULE()}${FILES() ? `\n\n${FILES_RULE}` : ""}${lesson ? `\n\n${lesson}` : ""}${talk ? `\n\nThe conversation so far (oldest first):\n${talk}` : ""}\n\nToday: ${new Date().toDateString()}\n\nTask: ${task}\n\nSo far:\n${history.slice(-25).join("\n") || "(nothing yet)"}` +
     `\n\n${describeObservation(obs, !!imageBlob && !imageNote)}${imageNote ? `\n${imageNote}` : ""}` + pointerNote(task, obs, pointer, !!imageBlob && !imageNote) + spotsNote(obs) +
     (imageBlob ? `\nWhen you click by "coordinate", add "label":"<the name of what you click>", so the place is remembered for next time.` : "") +
     (memoryNote(task, obs) ? `\n${memoryNote(task, obs)}` : "") +
+    (menuNote(obs) && !(extWouldPlan(!!imageBlob) && !EXT_TRUST()) ? `\n${menuNote(obs)}` : "") + // (those plans' menu steps would all ask)
     (obs.image?.crop === "window" && imageBlob && !imageNote ? `\nThe screenshot shows this app's window only (plus any open menu), not the whole screen.` : "") +
     (film.length ? `\nImages: the first ${film.length} ${film.length === 1 ? "is an earlier moment" : "are earlier moments"} of the whole screen, small, oldest first (${film.map((f) => (f.ago / 1000).toFixed(1) + " s").join(", ")} ago), so you can see what just moved. The LAST image is the screen now; "coordinate" means the last image only.` : "") +
     (clip ? `\nA short video comes first: the last ${clip.seconds} seconds of the whole screen, ending now, so you can see what just moved. The picture after it is the screen now; "coordinate" means that picture only. Judge motion from the video itself, not from captions or other text on screen.` : "") +
@@ -1789,6 +1983,34 @@ function leadAction(task) {
   }
   return null;
 }
+// A request in two parts whose first part is a plain, harmless command: "scroll down and click the
+// second result", "press escape, then open the example report". That part runs at once with no model
+// (as a quick command would), and the planner is told it was done and plans only the rest. Only steps
+// that touch nothing (harmlessStep: a scroll, opening an app or a known site, keys that only move
+// around), and stepRisk must have nothing to ask: never a click, never a typed word.
+// (Idea from TerpPilot, github.com/OnlyTerp/TerpPilot, Apache 2.0: reflex.parts and run.quickly; written anew here.)
+// (made on first use: PIECE_VERB is defined further down)
+let splitSep = null;
+const SPLIT_VERB = () => `${PIECE_VERB}|tell|read|summari[sz]e|explain|what|which|give|check|describe|see|watch|write|fill|download|bookmark|like|follow|mute|skip|refresh|reload`;
+const SPLIT_SEP = () => splitSep ??= new RegExp(`\\s*(?:,\\s*(?:and\\s+)?then\\b|\\band then\\b|\\bthen\\b|,?\\s*after that\\b|;)\\s*|\\s*(?:,\\s*|\\s+)and\\s+(?=(?:(?:can|could) you |please |also |just )*(?:${SPLIT_VERB()})\\b)`, "i");
+// The rest only qualifies the first part ("scroll down until …", "… then a bit more"), or the sentence
+// changes its mind: not two requests.
+const SPLIT_HOLD = /^(?:until|till|when|whenever|while|unless|if|so|more|a bit|a little|again|stop|keep)\b/i;
+function splitLead(task, obs) {
+  const line = String(task ?? "").split("\n")[0].trim();
+  if (/\b(?:no|nope|not|actually|wait|sorry|instead|rather|i mean|scratch that)\b/i.test(line)) return null;
+  if (pointsAt(line)) return null; // "scroll down and click this": the plan reads what the pointer is on first
+  const sep = line.match(SPLIT_SEP());
+  if (!sep || !sep.index) return null;
+  const piece = line.slice(0, sep.index).trim(), rest = line.slice(sep.index + sep[0].length).trim();
+  if (!piece || rest.split(/\s+/).length < 2 || SPLIT_HOLD.test(rest)) return null;
+  // "Again", "more", "keep scrolling": they repeat what Tact did last, which is not this request's first part.
+  if (/\b(again|more|keep|repeat|further|once)\b/i.test(piece)) return null;
+  const tc = tactic(piece, obs);
+  if (!tc?.actions?.length || tc.actions.length > 3) return null;
+  if (!tc.actions.every((a) => harmlessStep(a) && !stepRisk(a, obs, "none", piece))) return null;
+  return { actions: tc.actions, piece, rest, note: tc.actions.map((a) => describeStep(a, obs)).join(", ") };
+}
 const titleCase = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
 
 // ------------------------------------------------------------------ safety gate
@@ -1901,6 +2123,19 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
     if ((a.action === "key" && /^(enter|return)$/i.test(a.text ?? "")) || typedReturn) return "press Return (nothing has checked what it sets off here)";
     if (a.action === "key" && /^(delete|backspace|forward_?delete|del)$/i.test(a.text ?? "")) return `press ${a.text} (it may delete what is selected)`;
     if (/click$/.test(a.action) && !a.element && Array.isArray(a.point) && !a.target_label && !learnedSpotAt(a.point, planObs)) return "click at a spot that has no name";
+  }
+  // A menu item by its path (learned menus): asked like a click on an item of that name, and also when a
+  // menu on the way is risky ("Share > Mail"). A plan marked risky asks for every menu step.
+  if (a.action === "menu") {
+    const path = menuPath(a), leaf = path[path.length - 1] ?? "", whole = path.join(" > ");
+    const said = whole.length <= 80 ? whole : `${path[0].slice(0, 30)} > … > ${leaf.slice(0, 60)}`; // (the item's own name is never cut off)
+    if (path.length < 2) return `choose a menu item "${said}"`;
+    if (term) return `run a command in ${term} (menu "${said}")`; // Edit > Paste there runs a pasted line, as cmd+v does
+    if (riskyClickLabel(leaf, "MenuItem", planObs) || signupLabel({ label: leaf, role: "MenuItem" }) || path.slice(0, -1).some((p) => RISKY_LABEL.test(p) || SECURITY_LABEL.test(p)))
+      return `click "${said}"`;
+    if (shown) return `choose "${said}" (nothing has checked what it sets off here)`;
+    if (planRisk && planRisk !== "none") return `${planRisk} (menu "${said}")`;
+    return null;
   }
   const el = a.element && planObs?.elements.find((e) => e.id === a.element);
   if (/click$/.test(a.action) && el && riskyClickLabel(el.label, el.role, planObs)) return `click "${el.label}"`;
@@ -2099,7 +2334,8 @@ function finishCountdown(ok) {
 const HARD_RISK = /send|post|reply|tweet|publish|message field|delete|trash|remove|erase|empty|backspace|purchase|buy|pay|checkout|order|account|password|security|privacy|transfer/i;
 // Also always an explicit OK (never the review countdown): a command in a terminal, and a click on a
 // security or permission button ("Always Allow", "Uninstall", "Log Out" ...).
-const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"));
+const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"))
+  || (/^click "[^"]* > /.test(risk) && securityClickLabel(risk.slice(7, -1).split(" > ").pop(), "Button")); // a menu path: its item is judged on its own
 function undoSend() {
   if (!sendState) return false;
   clearTimeout(sendState.timer);
@@ -2242,6 +2478,65 @@ function splitPieces(text) {
   }
   if (at < t.length) out.push({ text: t.slice(at).trim(), start: at, end: t.length });
   return out.filter((x) => x.text.split(/\s+/).length >= 2);
+}
+// ------------------------------------------------------------------ learned menus
+// Each app's menu bar, read once through accessibility (no menu opens; helper "menus" command) and kept in
+// ~/.antdrive/menus/<bundle id>.json with the app's version for MENU_DAYS days; the version is checked
+// once a session, cheaply. The planner is offered the items as paths ("File > Export as PDF…"), so one
+// step ({"action":"menu"}) replaces opening the menu, looking and clicking. A menu step still goes
+// through stepRisk like a click on an item of that name. Menus holding the user's own things (recent
+// files, history, bookmarks, the window list) are not read, and a private app is never read.
+// (Idea from TerpPilot, github.com/OnlyTerp/TerpPilot, Apache 2.0: Window.learn / Window.known; written anew here.)
+const MENUS_DIR = `${HOME}/.antdrive/menus`;
+const MENU_DAYS = 14, MENU_NOTE_CHARS = 2400;
+const MENU_SKIP_TOP = /^(apple|help|history|bookmarks|window|favou?rites|services)$/i;
+let menusAvail = true; // false once the helper turns out to have no "menus" command (an older helper, Windows)
+const menuBook = new Map(); // bundle id -> { app, version, items: [[menu, …, item]], savedAt }
+const menuChecked = new Set(); // bundle ids looked up this session
+const menuFile = (b) => `${MENUS_DIR}/${String(b).replace(/[^\w.-]+/g, "_").slice(0, 100)}.json`;
+const menuPath = (a) => (Array.isArray(a?.path) ? a.path.map(String) : String(a?.path ?? "").split(/\s*>\s*/)).map((s) => s.trim()).filter(Boolean);
+function learnMenus(obs) {
+  const app = obs?.app, b = app?.bundle_id;
+  if (!menusAvail || !b || app.private || app.own || onWindows() || selfTest.running || menuChecked.has(b)) return;
+  menuChecked.add(b);
+  (async () => {
+    let rec = menuBook.get(b);
+    if (!rec) {
+      rec = await desktop.fs.readFile(menuFile(b), "utf8").then((s) => JSON.parse(s)).catch(() => null);
+      if (!(rec && Array.isArray(rec.items) && Date.now() - (rec.savedAt ?? 0) < MENU_DAYS * 864e5)) rec = null;
+      if (rec) menuBook.set(b, rec);
+    }
+    const r = await helper.call("menus", { ...(rec?.version ? { known_version: rec.version } : {}), ...(target ? { target_pid: target.pid } : {}) })
+      .catch((e) => { if (/unknown (cmd|command)/i.test(e?.message ?? "")) menusAvail = false; return null; });
+    if (!r || r.same || r.private || r.own) return;
+    if (!Array.isArray(r.items)) { menusAvail = false; return; } // (a helper without the command)
+    const key = r.bundle_id || b;
+    menuChecked.add(key); // (the reply is for the app in front now, which may have changed)
+    const items = r.items.map((it) => (Array.isArray(it?.path) ? it.path : []).map((s) => maskSecrets(String(s)).slice(0, 80)))
+      .filter((p) => p.length >= 2 && !MENU_SKIP_TOP.test(p[0]) && !p.some((s) => /recent/i.test(s))).slice(0, 600);
+    const fresh = { app: String(r.app || app.name || ""), version: String(r.version ?? ""), items, savedAt: Date.now() };
+    menuBook.set(key, fresh);
+    await desktop.fs.mkdir(MENUS_DIR, { recursive: true }).catch(() => {});
+    await desktop.fs.writeFile(menuFile(key), JSON.stringify(fresh), "utf8").catch(() => {});
+  })().catch(() => {});
+}
+// The menu commands of the app in front, for the planner: grouped by menu, cut to MENU_NOTE_CHARS.
+function menuNote(obs) {
+  const rec = menusAvail && obs?.app?.bundle_id && !obs.app.private ? menuBook.get(obs.app.bundle_id) : null;
+  if (!rec?.items?.length) return "";
+  const groups = new Map();
+  for (const p of rec.items) { if (!groups.has(p[0])) groups.set(p[0], []); groups.get(p[0]).push(p.slice(1).join(" > ")); }
+  const lines = [];
+  let size = 0;
+  for (const [top, its] of groups) {
+    let line = `${top}: `;
+    for (const it of its) { if (size + line.length + it.length > MENU_NOTE_CHARS) break; line += `${line.endsWith(": ") ? "" : " · "}${it}`; }
+    if (line.endsWith(": ")) break;
+    lines.push(line); size += line.length + 1;
+  }
+  const ex = rec.items.find((p) => /export|new|open/i.test(p[p.length - 1])) ?? rec.items[0];
+  return `Menu commands of ${rec.app || obs.app.name}, each one step with nothing to open first ({"action":"menu","path":${JSON.stringify(ex.join(" > "))}}; ` +
+    `write the path exactly as listed, menu > item; an item may be greyed out right now):\n${maskSecretList(lines).join("\n")}`;
 }
 // What the planner is told it can run from memory as one step ({"action":"recall"}): tasks done before
 // in the app in front that share a word with this request.
@@ -3334,6 +3629,7 @@ function stepWords(a, obs) {
     case "key": return `Pressing ${clean(String(a.text ?? "a key").replace(/\b(cmd|super)\+/gi, "⌘").replace(/\bctrl\+/gi, "⌃").replace(/\b(alt|option)\+/gi, "⌥").replace(/\bshift\+/gi, "⇧"), 20)}`;
     case "scroll": return `Scrolling${a.scroll_direction ? ` ${clean(a.scroll_direction, 8)}` : ""}${on ? " in" + on : ""}`;
     case "open_app": return `Opening ${clean(a.name || "the app")}`;
+    case "menu": return `Choosing ${clean(menuPath(a).join(" › ") || "a menu item")}`;
     case "open_url": { let h = ""; try { h = new URL(String(a.url)).hostname.replace(/^www\./, ""); } catch {} return h ? `Opening ${clean(h)}` : "Opening the page"; }
     case "left_click_drag": case "stroke": return `Dragging${on}`;
     case "mouse_move": return `Pointing at${on || " the spot"}`;
@@ -3346,6 +3642,7 @@ function describeStep(a, obs) {
   const el = a.element ? obs?.elements.find((e) => e.id === a.element) : null;
   const what = el ? `"${el.label || el.value || el.role}"` : a.find != null ? `"${findSpec(a.find)?.shown ?? ""}" (when it appears)`
     : /^s\d+$/.test(a.element ?? "") ? `"${obs?.seen?.find((w) => w.id === a.element)?.text ?? a.element}"` : a.text ? JSON.stringify(String(a.text).slice(0, 60)) : a.url ?? a.name ?? a.scroll_direction ?? (a.coordinate ? `at ${a.coordinate.join(",")}` : "");
+  if (a.action === "menu") return `choose "${menuPath(a).join(" > ")}" in the menus`;
   if (a.action === "wait") return `wait ${a.ms ? `${(a.ms / 1000).toFixed(1)} s` : a.duration ? `${a.duration} s` : "a moment"}`;
   const verb = { left_click: "click", double_click: "double-click", right_click: "right-click", type: "type", key: "press", scroll: "scroll", open_url: "open", open_app: "open", wait: "wait" }[a.action] ?? a.action;
   return `${verb} ${what}`.trim();
@@ -3684,6 +3981,31 @@ const agent = {
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
     // A trash or delete key acts on whatever is selected: name it, so a wrong selection shows.
     if (risk && a.action === "key" && /backspace|delete/i.test(a.text ?? "") && this.lastTarget) risk = `${risk}: "${this.lastTarget}"`;
+    // A yes covers the screen it was asked on: what the step aims at is noted now, from a look taken
+    // just before asking (unless the newest is a moment old), and looked at again after the yes.
+    let asked = null;
+    const tied = risk && !["open_url", "open_app", "files", "wait", "wait_for"].includes(a.action);
+    if (tied) {
+      if (lookAge(lastObs) >= QUICK_LOOK_MS) await observe({ image: false });
+      const why = staleTarget(a, planObs);
+      if (why) return stale(why);
+      asked = await aimSnap(a, planObs);
+    }
+    // After the yes (and again after a send's countdown): the same screen, or nothing is done. The
+    // step is planned again from the new screen, so it is asked again; a second time, the task stops.
+    const yesHolds = async () => {
+      if (!asked) return null;
+      let why;
+      try { await observe({ image: false, ocr: asked.words.length > 0 }); why = aimMoved(asked, await aimSnap(a, planObs)); }
+      catch (e) { if (e instanceof StopTask) throw e; why = "I couldn't look at the screen again"; }
+      if (!why) return null;
+      await helper.call("guard", { armed: true });
+      await logAction({ action: a.action, yes_dropped: why });
+      m.yesDropped = (m.yesDropped ?? 0) + 1;
+      if (m.yesDropped >= 2) throw new StopTask(`The screen kept changing while I was asking (${why}), so I stopped. I didn't do it.`);
+      tell("The screen changed while I was asking, so I didn't do it.");
+      return { results: [{ ok: false, stale: true, error: `the screen changed while the user was asked (${why}), so their yes no longer counts and the step was not done; plan again from the screen as it is now (it will be asked again)` }], stopped: null };
+    };
     if (risk) {
       await helper.call("guard", { armed: false });
       const sendKey = a.action === "key" && /^(cmd|super)\+(shift\+)?(d|enter|return)$|^shift\+(cmd|super)\+d$/i.test(a.text ?? "");
@@ -3695,9 +4017,16 @@ const agent = {
       const ok = useCountdown ? await reviewCountdown(risk, 5) : await askConfirm(this.fromAgent ? `${risk} (task from ${this.fromAgent})` : risk);
       await logAction({ confirm: risk, approved: ok, ...(useCountdown ? { countdown: true } : {}) });
       if (!ok) throw new StopTask("Okay, I didn't do that.");
+      const moved = await yesHolds();
+      if (moved) return moved;
       // Sending can't be taken back: after the OK, 10 s with Undo on the button first.
       // (Reply in a mail app never gets here: it opens a draft and doesn't ask. Elsewhere it publishes.)
-      if (sendKey || /\bsend\b|\bpost\b|reply|tweet|publish|message field/i.test(risk) || planRisk === "send") { await sendCountdown(10); m.sent = true; }
+      if (sendKey || /\bsend\b|\bpost\b|reply|tweet|publish|message field/i.test(risk) || planRisk === "send") {
+        await sendCountdown(10);
+        const moved2 = await yesHolds();
+        if (moved2) return moved2;
+        m.sent = true;
+      }
       await helper.call("guard", { armed: true });
     }
     // The button and the ring say what this step does ("Clicking Save"), from here until the next.
@@ -3708,6 +4037,15 @@ const agent = {
       if (m.firstActionAt == null) m.firstActionAt = 0;
       await logAction({ action: loggedStep(a, planObs), early: true, before_run_ms: m.earlyMs });
       return { results: [{ ok: true, early: true }] };
+    }
+    // A click on a page in a browser that wasn't asked about (an asked one was looked at again after
+    // the yes): unless the newest look is a moment old, one quick look (words only) first, and the
+    // click is planned again if its control has gone, another app came to the front or a dialog or
+    // sheet came up over the page. (A new title alone doesn't stop it: pages retitle themselves.)
+    if (!asked && /click$/.test(a.action) && BROWSER_APP.test((lastObs ?? planObs)?.app?.name ?? "")) {
+      if (lookAge(lastObs) >= QUICK_LOOK_MS) await observe({ image: false });
+      const why = staleTarget(a, planObs) || coveredWhy(planObs, lastObs, m?.openedApp);
+      if (why) return stale(why);
     }
     const bound = bindAction(a, planObs);
     if (bound.stale) return stale(bound.stale);
@@ -3965,6 +4303,9 @@ const agent = {
         ui.log(`the done-check's proof isn't on screen again: ${v.unproven}`);
         return { ...v, unconfirmed: true };
       };
+      // The task's first look, before anything was done: the plan's own proof of done must not
+      // already be true on it (see judgeExpect).
+      const firstLook = obs;
       const startApp = obs.app?.name ?? null;
       this.firstApp = startApp; this.firstKey = imgKey(obs); this.startWin = obs.window?.title ?? "";
       // A task the user showed once also answers to "do <its name>", "<its name> again", "... for me".
@@ -4036,15 +4377,23 @@ const agent = {
 
       // Lead step: "open Safari and …" / "go to apple.com and …" — the first clause needs no model,
       // so it runs now (~0.3 s) and Claude plans the rest from the screen it leads to.
-      const lead = !say && !m.macro && !m.pieces && !interrupted && leadAction(task);
+      // Or any plain, harmless first part of a request in two parts (splitLead): "scroll down and click
+      // the second result" scrolls now, and the planner is told so and plans only the rest.
+      const lead = !say && !m.macro && !m.pieces && !interrupted && !isShown && (leadAction(task) || splitLead(task, obs));
       if (lead) {
-        const r = await this.runAction(lead.action, obs, "none", m);
-        if (r.results?.[0]?.ok) {
-          trace.push({ do: lead.action });
-          history.push(`- ${lead.note} ok (already done; don't repeat it)`);
-          await helper.once("screen_settled", 600);
-          obs = await observe({ image: false });
+        let ok = true;
+        for (const a of lead.actions ?? [lead.action]) {
+          const r = await this.runAction(a, obs, "none", m);
+          if (!r.results?.[0]?.ok) { ok = false; break; }
+          trace.push({ do: a });
         }
+        if (ok) {
+          m.lead = lead.piece ? "split" : "open";
+          history.push(lead.piece ? `- This part was already done, with no model: "${lead.piece}" (${lead.note}). Don't repeat it; do only the rest: "${lead.rest}".`
+            : `- ${lead.note} ok (already done; don't repeat it)`);
+          if (lead.piece) ui.log(`done first, no model: ${lead.piece}`);
+        }
+        if (ok || lead.piece) { await helper.once("screen_settled", 600); obs = await observe({ image: false }); }
       }
 
       let zoomNext = false;
@@ -4501,6 +4850,32 @@ const agent = {
             if (screenSteps === 0) v = { complete: true, say: lookSaid.length === stepNo ? lookSaid.join(" ") : end.say };
             const offDone = history.filter((h) => /^- (files|appearance) .*\bok\b/.test(h)).slice(-8);
             const vTask = offDone.length ? `${task}\n(Already done off screen, and not visible there; take these as given:\n${offDone.join("\n")})` : task;
+            // The plan named its own proof ("expect") and it shows now, and didn't at the task's first look:
+            // judged here from the screen's text, no model asked. Never for a risky plan. Missing,
+            // malformed or not seen: checked as before. The done-check model starts at the same moment, so
+            // a proof that doesn't show costs no extra time: whichever settles it first wins (the proof
+            // holding, or the model's answer, which is then used as before). (Fastest says done at once and
+            // checks in the background: there the proof gets one look only.)
+            const expect = !v && (!header.risk || header.risk === "none") ? expectList(end) : null;
+            let early = null; // { ctl, tv, p }: the done-check, already under way
+            if (expect) {
+              const te = now(), answered = new AbortController();
+              if (!FAST()) {
+                const ctl = new AbortController(), sig = AbortSignal.any([this.ctrl.signal, ctl.signal]);
+                early = { ctl, tv: now(), p: observe({ image: false, ocr: ocrFor(lastObs) }).then((o) => verifyDone(vTask, o, sig, doneSteps(history))).catch(() => null) };
+                // (an answer that can't be used doesn't end the looking)
+                early.p.then((bv) => { if (typeof bv?.complete === "boolean") answered.abort(); });
+              }
+              const j = await judgeExpect(expect, firstLook, { web: BROWSER_APP.test(lastObs?.app?.name ?? planObs.app?.name ?? ""), once: FAST(), ocr: ocrFor(lastObs), signal: AbortSignal.any([planSignal, answered.signal]) });
+              m.expectMs = (m.expectMs ?? 0) + Math.round(now() - te);
+              // Stopped, or the user spoke, while it looked: as after a step (never on to "done").
+              if (this.ctrl.signal.aborted) { early?.ctl.abort(); throw new StopTask(this.stopReason || "Stopped."); }
+              if (this.planCtrl.signal.aborted) { early?.ctl.abort(); obs = await observe({ image: false }); continue; }
+              if (j.ok) {
+                early?.ctl.abort(); early = null; // the model's answer isn't needed: cancelled
+                v = { complete: true, say: end.say }; m.expectProof = (m.expectProof ?? 0) + 1; ui.log(`the plan's own ${expect.length === 1 ? "check" : `${expect.length} checks`} held on screen: done`);
+              } else { m.expectMiss = (m.expectMiss ?? 0) + 1; ui.log(`the plan's own checks didn't prove it (${answered.signal.aborted ? "the done-check answered first" : j.why}): checking the usual way`); }
+            }
             // Fastest, a plan with no risk and nothing failed: say done now and check in the
             // background; a "not done" shows in the pill and the log afterwards.
             if (!v && FAST() && (!header.risk || header.risk === "none") && !history.some((h) => /FAILED|not found/.test(h))) {
@@ -4512,8 +4887,8 @@ const agent = {
             }
             if (!v) {
               ui.status("Checking the result…"); this.phase = null;
-              const tv = now();
-              v = proven(await verifyDone(vTask, await observe({ image: false, ocr: ocrFor(lastObs) }), this.ctrl.signal, doneSteps(history)).catch(() => null));
+              const tv = early?.tv ?? now();
+              v = proven(await (early ? early.p : verifyDone(vTask, await observe({ image: false, ocr: ocrFor(lastObs) }), this.ctrl.signal, doneSteps(history)).catch(() => null)));
               m.modelMs += now() - tv; m.verifies = (m.verifies ?? 0) + 1;
             }
             if (v && v.complete === false) {
@@ -6033,7 +6408,7 @@ function speculate(text) {
   // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
   if (!CONVERSATION || agent.running || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
   if (guideFor(text) || dryFor(text)) return; // guide and dry-run plans are drawn, not run
-  if (tactic(text, lastObs) || leadAction(text) || macros[macroKey(text)]) return; // those are instant anyway
+  if (tactic(text, lastObs) || leadAction(text) || splitLead(text, lastObs) || macros[macroKey(text)]) return; // those are instant anyway (a plan made now would repeat the first part)
   const task = pendingWrap(text);
   const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {

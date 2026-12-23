@@ -339,6 +339,14 @@ func handle(_ line: String) {
         }
         if (args["on"] as? Bool) == true { Recorder.start() } else { Recorder.stop() }
         Out.ok(id: id, ["recording": Recorder.on])
+    case "menus":
+        // The app's menu bar as paths (Menus.swift), for the planner; never opens a menu.
+        // Off the command loop: a big menu bar takes up to a second, and observe must not wait for it.
+        let pid = (args["target_pid"] as? NSNumber).map { pid_t($0.int32Value) }, known = args["known_version"] as? String
+        DispatchQueue.global(qos: .utility).async {
+            do { Out.ok(id: id, try Menus.read(pid: pid, knownVersion: known)) }
+            catch { Out.error(id: id, code: "menus_failed", message: "\(error)") }
+        }
     case "release_target":
         // Out-of-sight work is over: the covered app is told it is inactive again (which it always was).
         actQueue.async { Hands.releaseBelief(); Out.ok(id: id, [:]) }
