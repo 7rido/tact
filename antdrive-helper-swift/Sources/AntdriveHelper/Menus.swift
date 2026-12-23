@@ -16,7 +16,14 @@ import ApplicationServices
 import Foundation
 
 enum Menus {
-    static let skipTop: Set<String> = ["Help", "History", "Bookmarks", "Window", "Favorites", "Favourites", "Services"]
+    static let skipTop: Set<String> = ["Help", "History", "Bookmarks", "Window", "Favorites", "Favourites", "Services",
+        // Menus that list the user's own people, accounts and places (review of #84): Chrome's Profiles, Mail's
+        // mailboxes, accounts and contacts. Their names would otherwise reach the model.
+        "Profiles", "Profile", "People", "Accounts", "Account", "Users", "Mailbox", "Mailboxes", "Contacts", "Recents"]
+    /// Submenus anywhere that list the same kind of things ("Move to", "Go to Favorite Mailbox", "Switch Profile").
+    static let skipSub = ["recent", "mailbox", "move to", "copy to", "account", "profile", "people", "contact", "online status", "send to", "share with"]
+    /// A single item that names a person or an address: never read.
+    static func personal(_ t: String) -> Bool { t.contains("@") || t.range(of: #"\b\d{3}[\s.-]?\d{3}[\s.-]?\d{4}\b"#, options: .regularExpression) != nil }
     static let maxItems = 600, perMenu = 80, maxDepth = 2
     static let budget: TimeInterval = 1.0
 
@@ -44,9 +51,9 @@ enum Menus {
                 for mi in kids(menu) where AX.role(mi) == "AXMenuItem" {
                     if items.count >= maxItems || Date() > end || n >= perMenu { return }
                     let t = name(mi)
-                    if t.isEmpty { continue } // a separator
+                    if t.isEmpty || personal(t) { continue } // a separator, or someone's address
                     if let _ = kids(mi).first(where: { AX.role($0) == "AXMenu" }) {
-                        if depth < maxDepth, !t.localizedCaseInsensitiveContains("recent") { walk(mi, path + [t], depth + 1) }
+                        if depth < maxDepth, !skipSub.contains(where: { t.localizedCaseInsensitiveContains($0) }) { walk(mi, path + [t], depth + 1) }
                         continue
                     }
                     items.append(["path": path + [t], "enabled": (AX.attr(mi, "AXEnabled") as? Bool) ?? true])
@@ -73,7 +80,8 @@ enum Menus {
         let shown = path.joined(separator: " > ")
         // Only the menus that are read are pressed: not the Apple menu, Help, History, the window list, recent items.
         let tops = kids(bar)
-        if skipTop.contains(path[0]) || path.contains(where: { $0.localizedCaseInsensitiveContains("recent") })
+        if skipTop.contains(path[0]) || path.dropFirst().dropLast().contains(where: { p in skipSub.contains(where: { p.localizedCaseInsensitiveContains($0) }) })
+            || path.contains(where: { $0.localizedCaseInsensitiveContains("recent") || personal($0) })
             || (tops.first.map { name($0) == path[0] } ?? false) {
             throw HelperError("\"\(shown)\" is in a menu Tact doesn't use; do it another way")
         }

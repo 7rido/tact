@@ -18,7 +18,7 @@ import CoreGraphics
 import Foundation
 
 let protocolVersion = 1
-let helperVersion = "0.17.1-swift"
+let helperVersion = "0.17.2-swift"
 let notExecuted = "Not executed: an earlier computer action in this turn failed."
 
 final class HelperState {
@@ -107,6 +107,7 @@ struct Element {
     var frame: CGRect
     var disabled: Bool
     var focused: Bool
+    var selected: Bool = false
     var options: [String]? = nil
 
     var json: [String: Any] {
@@ -117,6 +118,7 @@ struct Element {
         if let value { d["value"] = value }
         if disabled { d["disabled"] = true }
         if focused { d["focused"] = true }
+        if selected { d["selected"] = true }
         if let options, !options.isEmpty { d["options"] = options }
         return d
     }
