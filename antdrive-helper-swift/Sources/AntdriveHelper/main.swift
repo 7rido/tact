@@ -37,6 +37,8 @@ Thread.detachNewThread {
         if state.shuttingDown { break }
     }
     // stdin closed: the app went away.
+    state.abort = true
+    releaseHeldBeforeExit()
     Hands.releaseBelief()
     exit(0)
 }
@@ -44,6 +46,13 @@ Thread.detachNewThread {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 Highlight.setUp()
+KeyLayout.start() // the user's keyboard layout, for shortcuts (main thread)
+// A display added, removed or resized (the lid closed, a monitor unplugged): the page is told, so a step aimed
+// at a spot on the old layout isn't done (idea from flashcua, written anew).
+NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+    Out.event("display_changed", ["displays": NSScreen.screens.count,
+                                  "frames": NSScreen.screens.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] }])
+}
 app.run()
 
 func handle(_ line: String) {
@@ -275,6 +284,27 @@ func handle(_ line: String) {
             }
         }
         Out.ok(id: id, out)
+    case "keys_selftest":
+        // Shortcuts and typing on their own, for tests: nothing is pressed or typed.
+        //   {keys: [..], layout?: "com.apple.keylayout.French"} -> codes: [Int | null], flags, order
+        //     (the key each shortcut presses on that installed layout, never selected; default: the user's)
+        //   {text, units?} -> chunks: [String]  (how typing splits into key events)
+        //   {} -> holding: {buttons, keys}  (what Tact holds down right now), layout: the user's layout id
+        var out: [String: Any] = ["holding": Hands.holding, "layout": KeyLayout.layoutID]
+        if let keys = args["keys"] as? [String] {
+            var tables: KeyLayout.Tables?
+            if let lid = args["layout"] as? String {
+                let read = { tables = KeyLayout.tables(forID: lid) }
+                if Thread.isMainThread { read() } else { DispatchQueue.main.sync(execute: read) }
+                if tables == nil { Out.error(id: id, code: "no_layout", message: "no installed layout \(lid)"); return }
+            }
+            out["codes"] = keys.map { k -> Any in
+                guard let c = try? Hands.parseCombo(k, layout: tables) else { return NSNull() }
+                return ["code": Int(c.code), "flags": Int(c.flags.rawValue), "order": c.order.map { Int($0.rawValue) }]
+            }
+        }
+        if let t = args["text"] as? String { out["chunks"] = Hands.chunks(t, units: (args["units"] as? NSNumber)?.intValue ?? Hands.chunkUnits) }
+        Out.ok(id: id, out)
     case "key_check":
         // {provider, base_url} -> {ok, why?, models?}: asks the provider whether it takes the saved key.
         let p = args["provider"] as? String ?? "", b = args["base_url"] as? String ?? ""
@@ -326,7 +356,12 @@ func handle(_ line: String) {
         if let v = (args["cursor_speed"] as? NSNumber)?.intValue { Hands.cursorSpeed = v }
         // click_effects: a short orange ripple wherever the helper clicks.
         if let v = args["click_effects"] as? Bool { Highlight.clickEffects = v }
+        // keep_pointer: a click at a spot puts the user's pointer back and shows Tact's own (Hands.keepPointer).
+        if let v = args["keep_pointer"] as? Bool { Hands.keepPointer = v }
+        // type_chunks: typing sends up to 20 characters per key event (false: one at a time, as before).
+        if let v = args["type_chunks"] as? Bool { Hands.typeChunks = v }
         var out: [String: Any] = ["cursor_speed": Hands.cursorSpeed, "click_effects": Highlight.clickEffects,
+                                  "keep_pointer": Hands.keepPointer, "type_chunks": Hands.typeChunks,
                                   "reduce_motion": DrawStyle.reduceMotion, "high_contrast": DrawStyle.highContrast, "pill": Pill.metrics, "pill_snap": Pill.snapEdges]
         if (args["frames"] as? Bool) == true { out["frames"] = Pill.shared.frames() }
         if let p = args["pill_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["pill_snapshot"] = Pill.shared.snapshot(to: p) }
@@ -352,9 +387,13 @@ func handle(_ line: String) {
         actQueue.async { Hands.releaseBelief(); Out.ok(id: id, [:]) }
     case "guard":
         state.guardArmed = (args["armed"] as? Bool) ?? false
+        // Disarmed: the task is over or waits for the user (an ask). Nothing of Tact's stays held
+        // while their hands are on the Mac.
+        if !state.guardArmed { actQueue.async { Hands.releaseHeld("guard off") } }
         Out.ok(id: id, ["armed": state.guardArmed])
     case "abort":
         state.abort = true
+        actQueue.async { Hands.releaseHeld("stopped") } // after the running batch, if any, has stopped
         Out.ok(id: id, [:])
     case "watch":
         // Live change detection (Capture.swift): emits screen_changed / screen_settled.
@@ -376,13 +415,15 @@ func handle(_ line: String) {
         let aec = (args["aec"] as? Bool) ?? true
         let endpointMs = (args["endpoint_ms"] as? NSNumber)?.intValue
         Task {
-            do { Out.ok(id: id, try await Listener.shared.start(localeID: locale, continuous: continuous, aec: aec, endpointMs: endpointMs, vocabulary: Array((args["vocabulary"] as? [String] ?? []).prefix(40)))) }
+            do { Out.ok(id: id, try await Listener.shared.start(localeID: locale, continuous: continuous, aec: aec, endpointMs: endpointMs, vocabulary: Array((args["vocabulary"] as? [String] ?? []).prefix(40)),
+                                                                testAudio: Listener.TestAudio.from(args))) }
             catch let e as SttError { Out.error(id: id, code: e.code, message: e.description) }
             catch { Out.error(id: id, code: "speech_unavailable", message: "\(error)") }
         }
     case "stt_config":
         guard #available(macOS 26, *) else { Out.ok(id: id, [:]); return }
-        Out.ok(id: id, Listener.shared.configure(endpointMs: (args["endpoint_ms"] as? NSNumber)?.intValue))
+        Out.ok(id: id, Listener.shared.configure(endpointMs: (args["endpoint_ms"] as? NSNumber)?.intValue, flush: args["flush"] as? String,
+                                                 flushAfterMs: (args["flush_after_ms"] as? NSNumber)?.intValue, simulate: args["simulate"] as? String))
     case "stt_mute":
         guard #available(macOS 26, *) else { Out.ok(id: id, ["muted": false]); return }
         let on = (args["on"] as? Bool) ?? true
@@ -410,6 +451,7 @@ func handle(_ line: String) {
     case "shutdown":
         state.abort = true
         for _ in 0..<50 where state.actRunning { usleep(10_000) }
+        releaseHeldBeforeExit()
         Hands.releaseBelief()
         Capture.shared.stop()
         ChromeLink.shared.disconnect()
@@ -419,4 +461,12 @@ func handle(_ line: String) {
     default:
         Out.error(id: id, code: "bad_request", message: "unknown cmd \(cmd)")
     }
+}
+
+/// Before the helper goes away: let go of any button or key Tact still holds, on the action queue
+/// once the batch there has stopped, or straight away if it doesn't within 1.5 s.
+func releaseHeldBeforeExit() {
+    let done = DispatchSemaphore(value: 0)
+    actQueue.async { Hands.releaseHeld("helper exit"); done.signal() }
+    if done.wait(timeout: .now() + 1.5) == .timedOut { Hands.releaseHeld("helper exit") }
 }

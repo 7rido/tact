@@ -24,6 +24,33 @@ enum Hands {
         get { speedLock.withLock { _cursorSpeed } }
         set { speedLock.withLock { _cursorSpeed = min(max(newValue, 0), 5000) } }
     }
+    /// The user keeps their pointer (setting keep_pointer, off by default): a click at a spot jumps the
+    /// real pointer there, clicks, and puts it back where the user had it about 60 ms later, instead of
+    /// gliding it over. Tact's own pointer is drawn on the overlay, so the click can still be followed.
+    /// Off by default: menus that open on hover (many web sites) close as soon as the pointer leaves,
+    /// and the next look would no longer show what the pointer is over. Idea from flashcua.
+    private static var _keepPointer = false
+    static var keepPointer: Bool {
+        get { speedLock.withLock { _keepPointer } }
+        set { speedLock.withLock { _keepPointer = newValue } }
+    }
+    /// Typing in chunks (setting type_chunks, on by default): up to chunkUnits characters per key event
+    /// instead of one. Measured on macOS 26.6: 500 characters land exactly, in about a tenth of the time,
+    /// in a native field (tests/probe_hands.py, out of sight), and with the window in front in a native
+    /// field, a rich text view and a web text area (a one-off check). Not measured in Chromium or
+    /// Electron apps: the setting, or a step's one_by_one, goes back to one at a time.
+    private static var _typeChunks = true
+    static var typeChunks: Bool {
+        get { speedLock.withLock { _typeChunks } }
+        set { speedLock.withLock { _typeChunks = newValue } }
+    }
+    static let chunkUnits = 20
+    /// Apps that dropped key events carrying several characters (TextEdit typed nothing at all, measured
+    /// on an early macOS 26): one character at a time there.
+    static let dropsChunks: Set<String> = ["com.apple.textedit"]
+    /// Where Tact's last kept-pointer click was: the real pointer went back to the user, but a
+    /// left_mouse_down or left_mouse_up that follows means this spot, as it did when the pointer stayed.
+    static var tactPointer: CGPoint?
     // Per batch (runBatch runs on one serial queue): speed in use and time spent gliding by the current action.
     static var batchSpeed = defaultCursorSpeed
     /// Background mode (act {background: true}): the user's pointer is never moved or clicked.
@@ -94,6 +121,7 @@ enum Hands {
     static func runBatch(_ actions: [[String: Any]], settleMs: Int, cursorSpeed speed: Int? = nil,
                          state: HelperState) -> [String: Any] {
         batchSpeed = speed.map { min(max($0, 0), 5000) } ?? cursorSpeed
+        batchStarted()
         var results: [[String: Any]] = []
         var stopped: String?
         for (index, a) in actions.enumerated() {
@@ -153,8 +181,91 @@ enum Hands {
             }
             log("act #\(index) \(name) -> \(results.last?["ok"] ?? false) (\(Observer.ms(since: t)) ms)")
         }
+        // Nothing stays held once a batch fails or is stopped: a button left down would turn the user's
+        // next move into a drag, a key left down would add itself to what they type. Keys never outlive
+        // a batch at all. A button pressed on purpose (left_mouse_down, then left_mouse_up in a later
+        // step) may stay down between steps, but not for long (releaseHeldLater).
+        // (Not at the end of every batch: the page sends one step per batch, so a press and its release
+        // are two batches.)
+        if stopped != nil && stopped != "screenshot" { releaseHeld("batch \(stopped!)") } else { releaseHeld("batch end", keysOnly: true); releaseHeldLater() }
         return ["executed": results.filter { $0["ok"] as? Bool == true }.count, "results": results, "stopped": nz(stopped)]
     }
+
+    // MARK: held input
+
+    /// What Tact holds down right now, noted by post() as events go out: mouse buttons and keys, with
+    /// the app they went to (out of sight) so the release goes there too.
+    private struct Held { var pid: pid_t?; var window: CGWindowID; var at: CGPoint }
+    private static let heldLock = NSLock()
+    private static var heldButtons: [CGMouseButton: Held] = [:]
+    private static var heldKeys: [(code: CGKeyCode, held: Held)] = []
+    static let modifierCodes: [CGKeyCode: CGEventFlags] = [55: .maskCommand, 54: .maskCommand, 56: .maskShift, 60: .maskShift,
+                                                          58: .maskAlternate, 61: .maskAlternate, 59: .maskControl, 62: .maskControl]
+    static var holding: [String: Any] {
+        heldLock.withLock { ["buttons": heldButtons.keys.map { Int($0.rawValue) }.sorted(), "keys": heldKeys.map { Int($0.code) }] }
+    }
+
+    private static func noteHeld(_ ev: CGEvent) {
+        let h = Held(pid: targetPid, window: targetWindow, at: ev.location)
+        heldLock.withLock {
+            switch ev.type {
+            case .leftMouseDown: heldButtons[.left] = h
+            case .rightMouseDown: heldButtons[.right] = h
+            case .otherMouseDown: heldButtons[.center] = h
+            case .leftMouseUp: heldButtons[.left] = nil
+            case .rightMouseUp: heldButtons[.right] = nil
+            case .otherMouseUp: heldButtons[.center] = nil
+            case .keyDown, .keyUp, .flagsChanged:
+                let code = CGKeyCode(ev.getIntegerValueField(.keyboardEventKeycode))
+                let down = ev.type == .keyDown || (ev.type == .flagsChanged && modifierCodes[code].map { ev.flags.contains($0) } == true)
+                heldKeys.removeAll { $0.code == code }
+                if down { heldKeys.append((code, h)) }
+            default: break
+            }
+        }
+    }
+
+    /// Lets go of every button and key Tact holds (keysOnly: the keys alone), each sent where it was
+    /// pressed. Runs on the action queue, or anywhere once that queue is stuck (helper exit).
+    static func releaseHeld(_ why: String, keysOnly: Bool = false) {
+        let (keys, buttons): ([(code: CGKeyCode, held: Held)], [CGMouseButton: Held]) = heldLock.withLock {
+            let k = heldKeys, b = keysOnly ? [:] : heldButtons
+            heldKeys = []; if !keysOnly { heldButtons = [:] }
+            return (k, b)
+        }
+        guard !keys.isEmpty || !buttons.isEmpty else { return }
+        let saved = (targetPid, targetWindow)
+        defer { targetPid = saved.0; targetWindow = saved.1 }
+        // Ordinary keys first, then the modifiers, last pressed first.
+        let ordered = keys.filter { modifierCodes[$0.code] == nil } + keys.filter { modifierCodes[$0.code] != nil }.reversed()
+        var still: CGEventFlags = ordered.reduce([]) { f, k in modifierCodes[k.code].map { f.union($0) } ?? f }
+        for k in ordered {
+            targetPid = k.held.pid; targetWindow = k.held.window
+            if let m = modifierCodes[k.code] { still.remove(m) }
+            if let ev = CGEvent(keyboardEventSource: source(), virtualKey: k.code, keyDown: false) { ev.flags = still; post(ev) }
+        }
+        for (b, h) in buttons {
+            targetPid = h.pid; targetWindow = h.window
+            let up: CGEventType = b == .left ? .leftMouseUp : b == .right ? .rightMouseUp : .otherMouseUp
+            // On screen the button comes up where the pointer is now (an up elsewhere would move it).
+            if let ev = try? mouse(up, h.pid == nil ? cursor() : h.at, b) { post(ev) }
+        }
+        log("let go of \(keys.count) key(s) and \(buttons.count) button(s): \(why)")
+        Out.event("input_released", ["why": why, "keys": keys.map { Int($0.code) }, "buttons": buttons.keys.map { Int($0.rawValue) }])
+    }
+
+    /// A button still held 20 s after a batch, with no batch running since: let go of it.
+    private static var releaseGeneration = 0
+    static func releaseHeldLater(after seconds: Double = 20) {
+        guard heldLock.withLock({ !heldButtons.isEmpty }) else { return }
+        releaseGeneration += 1
+        let g = releaseGeneration
+        actQueue.asyncAfter(deadline: .now() + seconds) {
+            if g == releaseGeneration, !state.actRunning { releaseHeld("held \(Int(seconds)) s after its step") }
+        }
+    }
+    /// A new batch starts: a pending releaseHeldLater is for an older one.
+    static func batchStarted() { releaseGeneration += 1 }
 
     static let pointerActions: Set<String> = [
         "left_click", "right_click", "middle_click", "double_click", "triple_click",
@@ -180,12 +291,17 @@ enum Hands {
             if let el = a["element"] as? String, a["text"] == nil,
                let role = state.elements.first(where: { $0.id == el })?.role, Self.pressable.contains(role) {
                 // Visible cursor: glide to the element first, then press it through accessibility.
-                if batchSpeed > 0, let p = try? resolve(a, state) {
+                // Keeping the user's pointer: it isn't moved at all; Tact's own pointer shows the press.
+                let keep = keepsPointer
+                if batchSpeed > 0, !keep, let p = try? resolve(a, state) {
                     try glide(to: p, state)
                     post(try mouse(.mouseMoved, p, .left))
                 }
                 if (try? AX.press(el)) != nil {
-                    if targetPid == nil, let p = try? resolve(a, state) { Highlight.ripple(at: p) }
+                    if targetPid == nil, let p = try? resolve(a, state) {
+                        if keep { Highlight.pointer(at: p) }
+                        Highlight.ripple(at: p)
+                    }
                     return nil
                 }
             }
@@ -199,15 +315,25 @@ enum Hands {
             let to = try resolve(a, state)
             // Optional waypoints ("via": [[x, y], ...]) for drags that must go around something.
             let via = try (a["via"] as? [Any] ?? []).compactMap { try Stroke.point($0, state) }
+            if targetPid == nil { tactPointer = nil } // the drag takes the real pointer along
             try Stroke.run([from] + via + [to], ms: (a["duration_ms"] as? NSNumber)?.intValue ?? 450, flags: mods, state: state, drag: true)
         case "stroke":
+            if targetPid == nil { tactPointer = nil }
             return try Stroke.perform(a, flags: mods, state: state)
         case "mouse_move":
+            // Hovering needs the real pointer there, setting or not: it stays where it is moved.
             let p = try resolve(a, state)
             try glide(to: p, state)
             post(try mouse(.mouseMoved, p, .left))
-        case "left_mouse_down": try post(mouse(.leftMouseDown, cursor(), .left))
-        case "left_mouse_up": try post(mouse(.leftMouseUp, cursor(), .left))
+            tactPointer = nil
+        case "left_mouse_down", "left_mouse_up":
+            // After a kept-pointer click the press means where Tact clicked, as when the pointer stayed
+            // there; a press and release by hand need the real pointer, so it goes there and stays.
+            if let p = tactPointer, targetPid == nil {
+                post(try mouse(.mouseMoved, p, .left)); usleep(15_000)
+                tactPointer = nil
+            }
+            try post(mouse(name == "left_mouse_down" ? .leftMouseDown : .leftMouseUp, cursor(), .left))
         case "cursor_position":
             let p = cursor(), k = state.toScreen, o = state.origin
             return ["x": ((p.x - o.x) / k).rounded(), "y": ((p.y - o.y) / k).rounded()]
@@ -219,6 +345,7 @@ enum Hands {
                 post(try mouse(.mouseMoved, p, .left))
                 usleep(15_000) // let the window under the pointer become the scroll target
                 at = p
+                if targetPid == nil { tactPointer = nil }
             }
             let n = Int32(min((a["scroll_amount"] as? NSNumber)?.intValue ?? 3, 50))
             let (dx, dy): (Int32, Int32) = switch a["scroll_direction"] as? String {
@@ -255,7 +382,7 @@ enum Hands {
                 let gap = fast ? 0.12 : 0.25
                 if since < gap { usleep(useconds_t((gap - since) * 1_000_000)) }
             }
-            try typeText(text, state)
+            try typeText(text, state, oneByOne: a["one_by_one"] as? Bool ?? false)
         case "key":
             guard let text = a["text"] as? String else { throw HelperError("key needs text") }
             if targetPid != nil, beliefFailed, text.contains("+") {
@@ -278,10 +405,7 @@ enum Hands {
             }
         case "hold_key":
             guard let text = a["text"] as? String else { throw HelperError("hold_key needs text") }
-            let (code, flags) = try parseCombo(text)
-            try keyEvent(code, flags, down: true)
-            sleepAbortable(seconds(a), state)
-            try keyEvent(code, flags, down: false)
+            try pressCombo(parseCombo(text)) { sleepAbortable(seconds(a), state) }
         case "wait":
             sleepAbortable(seconds(a), state)
         case "zoom":
@@ -426,6 +550,7 @@ enum Hands {
 
     static func post(_ ev: CGEvent) {
         ev.setIntegerValueField(.eventSourceUserData, value: adMagic)
+        noteHeld(ev)
         guard let pid = targetPid else { ev.post(tap: .cghidEventTap); return }
         let mouseTypes: Set<CGEventType> = [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
                                             .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel]
@@ -508,9 +633,15 @@ enum Hands {
             case .right: (.rightMouseDown, .rightMouseUp)
             default: (.otherMouseDown, .otherMouseUp)
         }
-        try glide(to: p)
+        // Keeping the user's pointer: no glide. It jumps to the spot, clicks, and goes back (below);
+        // Tact's own pointer travels there on the overlay instead.
+        let keep = keepsPointer
+        let home = cursor()
+        if keep { Highlight.pointer(at: p) } else { try glide(to: p); if targetPid == nil { tactPointer = nil } }
         post(try mouse(.mouseMoved, p, b))
         if targetPid == nil { Highlight.ripple(at: p) }
+        // Put back once, after the last click, also when a click fails half way.
+        defer { if keep { putBack(home, from: p) } }
         pause(15_000, fastUs: 4_000)
         for n in 1...max(count, 1) {
             let d = try mouse(down, p, b), u = try mouse(up, p, b)
@@ -521,6 +652,23 @@ enum Hands {
             post(d); pause(12_000, fastUs: 6_000)
             post(u); pause(30_000, fastUs: count > 1 ? 20_000 : 8_000)
         }
+    }
+
+    /// The setting applies: on screen only (out of sight and background mode never move the pointer).
+    static var keepsPointer: Bool { keepPointer && targetPid == nil && !background }
+
+    /// After a kept-pointer click: the real pointer goes back where the user had it, ~60 ms after the
+    /// click (time for the app to take it). The move is posted like every event of Tact's, so it carries
+    /// adMagic: the takeover guard counts the user's own movement from where the pointer lands
+    /// (Guard.swift), not from the spot Tact clicked. If the pointer is no longer at the spot, the user
+    /// moved it meanwhile: it stays where they put it.
+    static func putBack(_ home: CGPoint, from spot: CGPoint) {
+        tactPointer = spot
+        usleep(60_000)
+        let now = cursor()
+        guard hypot(now.x - spot.x, now.y - spot.y) < 3, hypot(home.x - spot.x, home.y - spot.y) >= 1,
+              let ev = try? mouse(.mouseMoved, home, .left) else { return }
+        post(ev)
     }
 
     static func drag(_ a: CGPoint, _ b: CGPoint) throws {
@@ -538,15 +686,18 @@ enum Hands {
     /// key (shift+Return), so a message of several lines isn't sent line by line. Typing never presses
     /// a real Return: that could send a message or submit a form, which the page asks about before a
     /// `key Return`, not before typed text.
-    static func typeText(_ text: String, _ state: HelperState) throws {
+    static func typeText(_ text: String, _ state: HelperState, oneByOne: Bool = false) throws {
         // Checked here, where every typed text passes (type, fill, set_value's fallback): a click
         // can land focus in a password field that wasn't the one planned.
         if AX.focusedIsSecure(pid: targetPid) { throw HelperError(AX.secureRefusal) }
         let app = (targetApp() ?? NSWorkspace.shared.frontmostApplication)?.bundleIdentifier
         let plan = typePlan(text, newline: newlineKey(app))
+        // In chunks unless the page or the step asks for one at a time, the setting is off, or the app
+        // is known to drop chunks.
+        let chunk = oneByOne || !typeChunks || dropsChunks.contains(app?.lowercased() ?? "") ? 1 : chunkUnits
         for (i, step) in plan.enumerated() {
             switch step {
-            case .text(let s): try typeChars(s, state)
+            case .text(let s): try typeChars(s, state, chunk: chunk)
             case .key(let k):
                 if state.abort { throw HelperError("aborted while typing") }
                 try keyCombo(k)
@@ -595,13 +746,15 @@ enum Hands {
         return out
     }
 
-    /// Unicode typing independent of the keyboard layout.
-    /// One character per key event: on macOS 26, events carrying several characters are dropped
-    /// (measured in TextEdit), so a 20-character chunk typed nothing at all.
-    static func typeChars(_ text: String, _ state: HelperState) throws {
-        for ch in text {
+    /// Unicode typing independent of the keyboard layout, `chunk` UTF-16 units per key event at most
+    /// (1: one character per event, as before). A chunk ends on a whole character (an emoji or an accented
+    /// letter is never split), and control characters (a line break, a tab) are always typed alone, by the
+    /// same one-character event as before: they act on the field (a line break can submit, a tab moves
+    /// on), so they behave exactly as they did. Nothing here ever presses Return. Idea from flashcua.
+    static func typeChars(_ text: String, _ state: HelperState, chunk: Int = 1) throws {
+        for piece in chunks(text, units: chunk) {
             if state.abort { throw HelperError("aborted while typing") }
-            let units = Array(String(ch).utf16) // 1 unit, or 2 for emoji and other surrogate pairs
+            let units = Array(piece.utf16)
             for down in [true, false] {
                 guard let ev = CGEvent(keyboardEventSource: source(), virtualKey: 0, keyDown: down) else {
                     throw HelperError("keyboard event")
@@ -610,8 +763,26 @@ enum Hands {
                 ev.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
                 post(ev)
             }
-            usleep(3_000)
+            usleep(piece.count == 1 ? 3_000 : fast ? 2_000 : 4_000)
         }
+    }
+
+    /// The pieces typeChars sends: whole characters, at most `units` UTF-16 units each (a character
+    /// longer than that alone), control characters alone.
+    static func chunks(_ text: String, units: Int) -> [String] {
+        var out: [String] = [], cur = "", n = 0
+        for ch in text {
+            let u = ch.utf16.count
+            let control = ch.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029 }
+            if units <= 1 || control {
+                if !cur.isEmpty { out.append(cur); cur = ""; n = 0 }
+                out.append(String(ch)); continue
+            }
+            if n + u > units, !cur.isEmpty { out.append(cur); cur = ""; n = 0 }
+            cur.append(ch); n += u
+        }
+        if !cur.isEmpty { out.append(cur) }
+        return out
     }
 
     static func keyEvent(_ code: CGKeyCode, _ flags: CGEventFlags, down: Bool) throws {
@@ -623,9 +794,39 @@ enum Hands {
     }
 
     static func keyCombo(_ keys: String) throws {
-        let (code, flags) = try parseCombo(keys)
-        try keyEvent(code, flags, down: true); pause(10_000, fastUs: 5_000)
-        try keyEvent(code, flags, down: false); pause(10_000, fastUs: 6_000)
+        try pressCombo(parseCombo(keys)) { pause(10_000, fastUs: 5_000) }
+        pause(10_000, fastUs: 6_000) // before the next key (a repeated Tab, arrow or Backspace)
+    }
+
+    /// The modifier keys pressed as keys of their own: cmd+shift+z is cmd down, shift down, z down,
+    /// z up, shift up, cmd up, each a separate event carrying the modifiers held at that moment. With
+    /// the modifiers only written on the z events, some apps ignored the shortcut, and the system could
+    /// go on believing a modifier was held. fn stays a flag only: pressed as a key, the Globe key opens
+    /// the emoji picker, starts dictation or switches the input source. The modifiers always come up
+    /// again, also when the key fails; releaseHeld catches anything left. Idea from flashcua.
+    static let modifierKey: [(flag: CGEventFlags, code: CGKeyCode)] = [
+        (.maskCommand, 55), (.maskShift, 56), (.maskAlternate, 58), (.maskControl, 59)]
+    static func pressCombo(_ c: Combo, whileDown: () -> Void) throws {
+        var held: CGEventFlags = c.flags.intersection(.maskSecondaryFn)
+        var pressed: [(flag: CGEventFlags, code: CGKeyCode)] = []
+        defer {
+            for m in pressed.reversed() {
+                held.remove(m.flag)
+                if let ev = CGEvent(keyboardEventSource: source(), virtualKey: m.code, keyDown: false) { ev.flags = held; post(ev) }
+                if m.flag != pressed.first?.flag { pause(3_000, fastUs: 1_500) }
+            }
+        }
+        for f in c.order {
+            guard let m = modifierKey.first(where: { $0.flag == f }) else { continue }
+            held.insert(f)
+            guard let ev = CGEvent(keyboardEventSource: source(), virtualKey: m.code, keyDown: true) else { throw HelperError("keyboard event") }
+            ev.flags = held
+            post(ev); pressed.append(m)
+            pause(4_000, fastUs: 2_000)
+        }
+        try keyEvent(c.code, held, down: true)
+        whileDown()
+        try keyEvent(c.code, held, down: false)
     }
 
     static func modifier(_ s: String) -> CGEventFlags? {
@@ -648,21 +849,33 @@ enum Hands {
         return f
     }
 
-    /// "Return", "cmd+shift+t", "ctrl+Page_Down" (xdotool names). US ANSI key codes.
-    static func parseCombo(_ keys: String) throws -> (CGKeyCode, CGEventFlags) {
+    /// A shortcut: its key, its modifiers, and the order they were written in (pressed in that order).
+    struct Combo { var code: CGKeyCode; var flags: CGEventFlags; var order: [CGEventFlags] }
+
+    /// "Return", "cmd+shift+t", "ctrl+Page_Down" (xdotool names). A single character is the key that
+    /// types it on the user's keyboard layout (KeyLayout), else its US ANSI position; named keys are the
+    /// same on every layout.
+    static func parseCombo(_ keys: String, layout: KeyLayout.Tables? = nil) throws -> Combo {
         var flags: CGEventFlags = []
-        var code: CGKeyCode?
+        var order: [CGEventFlags] = []
+        var key: String?, raw0 = ""
         for raw in keys.split(separator: "+").map({ $0.trimmingCharacters(in: .whitespaces) }) {
             let lower = raw.lowercased()
-            if let m = modifier(lower) { flags.insert(m); continue }
-            let k = lower.count > 1 ? lower.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "kp", with: "") : lower
-            guard let c = keycode(k) else { throw HelperError("unknown key \(raw)") }
-            code = c
+            if let m = modifier(lower) { if !flags.contains(m) { order.append(m) }; flags.insert(m); continue }
+            key = lower.count > 1 ? lower.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "kp", with: "") : lower
+            raw0 = raw
         }
-        guard let code else { throw HelperError("no key in \(keys)") }
-        return (code, flags)
+        guard let key else { throw HelperError("no key in \(keys)") }
+        var code: CGKeyCode?
+        if key.count == 1, let ch = key.first {
+            let command = flags.contains(.maskCommand)
+            code = layout.map { KeyLayout.lookup(ch, in: $0, command: command) } ?? KeyLayout.code(for: ch, command: command)
+        }
+        guard let c = code ?? keycode(key) else { throw HelperError("unknown key \(raw0)") }
+        return Combo(code: c, flags: flags, order: order)
     }
 
+    /// US ANSI key codes (the fallback for characters the user's layout lacks) and the named keys.
     static func keycode(_ k: String) -> CGKeyCode? {
         let letters: [Character: CGKeyCode] = [
             "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,

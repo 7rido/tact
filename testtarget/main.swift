@@ -1,6 +1,6 @@
 // Antdrive Test Target: a small window to aim tests at, so tests never touch a real app.
 //
-//   AntdriveTestTarget <log.jsonl> [page.html] [--front]
+//   AntdriveTestTarget <log.jsonl> [page.html] [--front | --top] [--all-spaces]
 //
 // It holds a button, a text field, a canvas with a draggable box (right-click opens a menu) and,
 // when a page is given, that page in a web view. Everything that happens to it is appended to the
@@ -103,10 +103,23 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, NST
     func applicationDidFinishLaunching(_ n: Notification) {
         let hasPage = pagePath != nil
         let size = NSSize(width: hasPage ? 1180 : 460, height: hasPage ? 600 : 420)
-        window = NSWindow(contentRect: NSRect(origin: NSPoint(x: 120, y: 160), size: size),
-                          styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        let rect = NSRect(origin: NSPoint(x: 120, y: 160), size: size)
+        if args.contains("--all-spaces") {
+            // A panel that never makes its app active: a test clicking it leaves the person's focus alone.
+            let panel = NSPanel(contentRect: rect, styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.hidesOnDeactivate = false; panel.becomesKeyOnlyIfNeeded = false
+            window = panel
+        } else {
+            window = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        }
         window.title = "Antdrive Test Target"
         window.isReleasedWhenClosed = false
+        // --all-spaces: on whichever Space is showing, a full-screen app's included (otherwise a window
+        // opened while the person works in a full-screen app sits on another Space, out of reach).
+        // Another app's full-screen Space only takes floating windows of an app with no Dock icon, so it
+        // floats (and is seen), the app runs as an accessory, and the window is a panel that never takes
+        // focus from the app in front.
+        if args.contains("--all-spaces") { window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; window.level = .floating }
         let root = window.contentView!
 
         let button = NSButton(title: "Press me", target: self, action: #selector(pressed))
@@ -174,9 +187,12 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, NST
             DispatchQueue.main.asyncAfter(deadline: .now() + 9) { [weak self] in self?.dropWindow?.close(); self?.dropWindow = nil; note("dropwin_closed") }
         }
         // Every pointer and key event that reaches the app, wherever it lands.
-        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .keyDown, .scrollWheel]) { e in
+        // (Key ups and modifier presses too, so a test can see the order a shortcut's keys came in.)
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .keyDown, .keyUp, .flagsChanged, .scrollWheel]) { e in
             var d: [String: Any] = ["type": Int(e.type.rawValue), "win": e.windowNumber]
-            if e.type != .keyDown { d["at"] = [Int(e.locationInWindow.x), Int(e.locationInWindow.y)] } else { d["chars"] = e.charactersIgnoringModifiers ?? ""; d["mods"] = Int(e.modifierFlags.rawValue & 0xffff0000) }
+            if e.type == .flagsChanged { d["code"] = Int(e.keyCode); d["mods"] = Int(e.modifierFlags.rawValue & 0xffff0000) }
+            else if e.type != .keyDown && e.type != .keyUp { d["at"] = [Int(e.locationInWindow.x), Int(e.locationInWindow.y)] }
+            else { d["chars"] = e.charactersIgnoringModifiers ?? ""; d["code"] = Int(e.keyCode); d["mods"] = Int(e.modifierFlags.rawValue & 0xffff0000) }
             note("raw", d)
             return e
         }
@@ -201,7 +217,8 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, NST
                 let r = try? JSONSerialization.jsonObject(with: d) { note("web_rects", ["rects": r, "web_origin": origin(of: web!)]) }
         else { note("web", ["text": s]) }
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    // (AppKit doesn't count a panel as a window: with --all-spaces it would quit as soon as it looked.)
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !args.contains("--all-spaces") }
 }
 
 let app = NSApplication.shared
@@ -216,5 +233,5 @@ mainMenu.addItem(NSMenuItem()); mainMenu.addItem(editItem)
 app.mainMenu = mainMenu
 let delegate = Delegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(args.contains("--all-spaces") ? .accessory : .regular)
 app.run()
