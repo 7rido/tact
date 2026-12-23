@@ -187,9 +187,17 @@ enum AX {
     /// AXPress: a click with no pointer move, works on partly covered elements.
     static func press(_ id: String) throws {
         let el = try lookup(id)
-        let err = AXUIElementPerformAction(el, "AXPress" as CFString)
-        guard err == .success else { throw HelperError("AXPress failed on \(id) (\(err.rawValue))") }
+        guard pressWent(AXUIElementPerformAction(el, "AXPress" as CFString)) else {
+            throw HelperError("AXPress failed on \(id)")
+        }
     }
+
+    /// Whether an AXPress went through. `.cannotComplete` counts: a button that opens a dialog or sheet
+    /// (Save…, Delete…, Print…) often holds the answer until the app is free, so the press was delivered.
+    /// Treating it as a failure made the caller fall back to a real click at the same spot, which landed
+    /// in the dialog the first press had just opened: a second press nobody asked for.
+    /// (Menus.press already did this; idea from skyfall (MIT).)
+    static func pressWent(_ err: AXError) -> Bool { err == .success || err == .cannotComplete }
 
     // MARK: form filling (fill action)
 
@@ -279,7 +287,7 @@ enum AX {
         return AXUIElementSetAttributeValue(el, "AXValue" as CFString, value as CFString) == .success
     }
     static func press(_ el: AXUIElement) -> Bool {
-        AXUIElementPerformAction(el, "AXPress" as CFString) == .success
+        pressWent(AXUIElementPerformAction(el, "AXPress" as CFString))
     }
     /// Descendants with one of these roles, breadth first, at most `limit` nodes looked at.
     static func descendants(_ root: AXUIElement, roles: Set<String>, limit: Int = 400) -> [AXUIElement] {
