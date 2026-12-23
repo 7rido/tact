@@ -4787,9 +4787,10 @@ const agent = {
               m.planAt = planObs?.at ?? now(); // (the look this plan is made from: see displayChangedAt)
               await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan, pointer: this.pointer });
             }
-          } else
+          } else {
           m.planAt = planObs?.at ?? now(); // (the look this plan is made from: see displayChangedAt)
           await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan, pointer: this.pointer });
+          }
         } catch (e) {
           await chain.catch(() => {}); flushThought();
           if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
