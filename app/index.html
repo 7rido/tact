@@ -1148,6 +1148,8 @@ How to plan:
 - Mac knowledge: the Applications folder ("apps folder", "application page", "my apps") is
   open_app Finder then key cmd+shift+a; Desktop cmd+shift+d; Downloads alt+cmd+l; Home cmd+shift+h.
   Launchpad-style "show my apps" means the Applications folder. Spotlight: cmd+space, type, Return.
+  Toggles open with a key and close with the same key (cmd+space, a sidebar, full screen, play/pause): press one once,
+  and press it again only after the screen showed it didn't take (a second press undoes the first).
 - Web forms: fill EVERY field in one chunk, one fill step per field (no checks on them), then click
   the submit button with a check on the text the page shows once it is submitted. The fields are in
   the element list: never ask for a screenshot to fill a form. Work out relative dates ("next
@@ -3989,6 +3991,9 @@ const agent = {
     };
     const staleWhy = staleTarget(a, planObs);
     if (staleWhy) return stale(staleWhy);
+    // The displays changed (or screen capture stopped) since the look this step was planned on: a spot or a
+    // picture coordinate may now point somewhere else entirely. Not done; planned again on a fresh look.
+    if (displayChangedAt > (m?.planAt ?? planObs?.at ?? 0) && aimsAtSpot(a)) return stale("the screen layout changed (a display was added, removed or resized)");
     let risk = stepRisk(a, planObs, planRisk, m?.fileText ? "" : this.task, { opened: m?.openedApp, prev: m?.prevAct }); // after a file was read, naming a site no longer waives the ask
     // Undoing a task the user just approved undoing: the app's own undo key is covered by that OK.
     if (risk && this.undoApproved && a.action === "key" && /^cmd\+z$/i.test(a.text ?? "")) risk = null;
@@ -4794,9 +4799,11 @@ const agent = {
             catch (err) {
               if (planSignal.aborted || got) throw err;
               m.speculative = false; // the early plan failed before it said anything: plan normally
+              m.planAt = planObs?.at ?? now(); // (the look this plan is made from: see displayChangedAt)
               await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan, pointer: this.pointer });
             }
           } else
+          m.planAt = planObs?.at ?? now(); // (the look this plan is made from: see displayChangedAt)
           await planStream({ task, history, obs: planObs, imageBlob, signal: planSignal, onLine, imageNote, m, film, clip, quick: quickPlan, pointer: this.pointer });
         } catch (e) {
           await chain.catch(() => {}); flushThought();
@@ -6193,6 +6200,11 @@ helper.on("stt_partial", ({ text }) => {
 // Warm look: keep a fresh view of the user's screen while they type or talk (see warmUp).
 helper.on("stt_partial", () => { if (awake()) warmUp(); });
 helper.on("screen_changed", () => { warm.changedAt = now(); });
+// Displays added, removed or resized, or screen capture stopped: spots on the old layout aren't used (runAction).
+let displayChangedAt = -Infinity;
+const aimsAtSpot = (a) => Array.isArray(a?.point) || Array.isArray(a?.coordinate) || Array.isArray(a?.start_point) || Array.isArray(a?.path);
+helper.on("display_changed", () => { displayChangedAt = now(); warm.changedAt = now(); logAction({ ui: "screen layout changed: spots from before aren't used" }); });
+helper.on("capture_stopped", () => { displayChangedAt = now(); });
 helper.on("screen_settled", () => { warm.changedAt = Math.max(warm.changedAt, now() - 1); });
 // Typed tasks are planned while you type, as spoken ones are while you talk: after a 0.7 s pause
 // with at least two words, the box's text is planned in the background (nothing runs), and Enter
