@@ -160,7 +160,8 @@ export default async ({ a, t, sleep, J, E, acts, prompts, emit }) => {
     const mine = log.slice(from);
     const gaps = mine.slice(1).map((x, i) => x.at - mine[i].at), gap = Math.max(...gaps);
     const real = prompts.slice(p0).filter((p) => !/A Mac agent says/.test(p));
-    t(`${what}: every old step ran, once, with no pause (longest gap ${gap} ms) and no new plan`, mine.filter((x) => OLD.includes(x.el)).length === OLD.length && new Set(mine.map((x) => x.el)).size === mine.length && gap < 300 + 250 && real.length === 1, `steps ${mine.length}, plans ${real.length}`);
+    // (A hold lasts up to 4 s: a gap under 1.5 s means none, even on a loaded machine running the suite in parallel.)
+    t(`${what}: every old step ran, once, with no pause (longest gap ${gap} ms) and no new plan`, mine.filter((x) => OLD.includes(x.el)).length === OLD.length && new Set(mine.map((x) => x.el)).size === mine.length && gap < 1500 && real.length === 1, `steps ${mine.length}, plans ${real.length}`);
     if (what !== "a cough") {
       const queued = (globalThis.__appended ?? []).slice(q0).some((l) => /"queued":"open the example notes/i.test(l));
       t("  and the added task is lined up", queued);
