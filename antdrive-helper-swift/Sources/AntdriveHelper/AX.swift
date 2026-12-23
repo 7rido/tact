@@ -36,10 +36,10 @@ enum AX {
     static let skipChildren: Set<String> = ["AXStaticText", "AXImage", "AXValueIndicator", "AXScrollBar"]
     static let attrs = [
         "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue",
-        "AXPosition", "AXSize", "AXEnabled", "AXFocused", "AXChildren",
+        "AXPosition", "AXSize", "AXEnabled", "AXFocused", "AXChildren", "AXSelected",
     ] as CFArray
     enum I { static let role = 0, title = 2, desc = 3, value = 4, placeholder = 5, pos = 6, size = 7,
-             enabled = 8, focused = 9, children = 10 }
+             enabled = 8, focused = 9, children = 10, selected = 11 }
 
     private static let lock = NSLock()
     private static var refs: [AXUIElement] = []
@@ -369,7 +369,9 @@ enum AX {
                 ?? ((role == "AXCheckBox" || role == "AXRadioButton") ? (v[I.value] as? NSNumber).map { $0.intValue == 1 ? "checked" : "unchecked" } : nil),
             frame: f,
             disabled: (v[I.enabled] as? Bool) == false,
-            focused: (v[I.focused] as? Bool) == true)
+            focused: (v[I.focused] as? Bool) == true,
+            // Which rows of a list are selected: what Delete or Return would act on (a yes is tied to it).
+            selected: v.count > I.selected && ["AXRow", "AXCell", "AXOutlineRow"].contains(role) && (v[I.selected] as? Bool) == true)
     }
 
     // MARK: CF helpers
