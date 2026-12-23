@@ -57,6 +57,9 @@ enum Hands {
     /// Clicks go through accessibility (AXPress, focus, select), scrolling through Page keys,
     /// keys and typing to the app in front as usual. Anything that needs the pointer is refused.
     static var background = false
+    /// How the last left_click on an element went: "ax" (AXPress did it) or "click" (a real click). Reported
+    /// as the result's "via", so the page learns per app and role which one works (empty: not reported).
+    static var lastVia = ""
     static var moveMs = 0.0
     /// Fastest speed (act {fast: true}): no cursor glide, shorter pauses between input events and a
     /// short settle window. Drags keep their human-like timing (web drag-and-drop needs it).
@@ -159,9 +162,11 @@ enum Hands {
                 if Privacy.isOn, name == "open_app", let n = a["name"] as? String, !Privacy.allows(Apps.resolve(n)?.bundleID) {
                     throw HelperError("private mode: \(n) isn't shared with Tact")
                 }
+                lastVia = ""
                 let output = try perform(name, a, state: state)
                 var r: [String: Any] = ["index": index, "ok": true, "ms": Observer.ms(since: t),
                                         "move_ms": Int(moveMs.rounded())]
+                if !lastVia.isEmpty { r["via"] = lastVia }
                 if name == "open_app" || name == "open_url", let output {
                     r.merge(output) { _, new in new } // front, front_ok, front_ms, resolved
                 } else if let output { r["output"] = output }
@@ -292,8 +297,10 @@ enum Hands {
             // Plain single click on an element: AXPress first (no pointer move, one IPC).
             // Only for controls whose press is their click. A file name in a Finder list (a text
             // field) ignores AXPress: it was neither selected nor brought forward, so the next key
-            // (cmd+backspace) acted on something else. Those get a real click.
-            if let el = a["element"] as? String, a["text"] == nil,
+            // (cmd+backspace) acted on something else. Those get a real click. So does a control where the
+            // page learned that AXPress does nothing ("prefer_click": true).
+            if a["element"] != nil { lastVia = "click" }
+            if (a["prefer_click"] as? Bool) != true, let el = a["element"] as? String, a["text"] == nil,
                let role = state.elements.first(where: { $0.id == el })?.role, Self.pressable.contains(role) {
                 // Visible cursor: glide to the element first, then press it through accessibility.
                 // Keeping the user's pointer: it isn't moved at all; Tact's own pointer shows the press.
@@ -303,6 +310,7 @@ enum Hands {
                     post(try mouse(.mouseMoved, p, .left))
                 }
                 if (try? AX.press(el)) != nil {
+                    lastVia = "ax"
                     if targetPid == nil, let p = try? resolve(a, state) {
                         if keep { Highlight.pointer(at: p) }
                         Highlight.ripple(at: p)
