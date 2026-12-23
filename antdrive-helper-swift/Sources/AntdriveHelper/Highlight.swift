@@ -30,6 +30,8 @@ final class RingView: NSView {
     var ghost: Ghost?
     static let ghostSlide = 0.16, ghostLife = 1.6
     var isIdle: Bool { ring == nil && ripples.isEmpty && marks.isEmpty && trail.isEmpty && ghost == nil }
+    /// Tact's own cursor is on this display (LiquidCursor.swift): the window stays up, without redrawing.
+    var hostsCursor: Bool { subviews.contains { ($0 as? CursorView)?.keepsWindow == true } }
     override var isOpaque: Bool { false }
 
     /// Drops finished animations; returns whether anything is still showing.
@@ -215,7 +217,7 @@ enum Highlight {
             for (_, w) in windows {
                 guard let v = w.contentView as? RingView else { continue }
                 if v.prune(now) { active = true; v.needsDisplay = true }
-                else if w.isVisible { v.needsDisplay = true; w.orderOut(nil) }
+                else if w.isVisible && !v.hostsCursor { v.needsDisplay = true; w.orderOut(nil) }
             }
             if !active { timer?.invalidate(); timer = nil }
         }
@@ -223,8 +225,24 @@ enum Highlight {
         timer = t
     }
 
+    /// The layer Tact's own cursor is drawn in on this display (LiquidCursor.swift), with its window up.
+    /// Main thread only.
+    static func cursorView(on screen: NSScreen) -> CursorView? {
+        let w = window(for: screen)
+        guard let v = w.contentView as? RingView else { return nil }
+        let cv = v.subviews.lazy.compactMap { $0 as? CursorView }.first ?? {
+            let c = CursorView(frame: v.bounds); v.addSubview(c); return c
+        }()
+        cv.frame = v.bounds
+        w.alphaValue = 1
+        if !w.isVisible, ProcessInfo.processInfo.environment["ANTDRIVE_DRAW_SNAPSHOT"] == nil { w.orderFrontRegardless() }
+        return cv
+    }
+
     /// frame: global screen points, top-left origin (AX / CG). Non-blocking.
     static func show(_ frame: CGRect, ms: Int, style: String, label: String? = nil) {
+        // A step's target: Tact's own cursor heads there, and while it is out, no box is drawn.
+        if LiquidCursor.ring(frame, label: label, ms: ms) { return }
         DispatchQueue.main.async {
             guard let (screen, local) = locate(frame.origin, size: frame.size) else { return }
             present(screen) { $0.ring = .init(rect: local.insetBy(dx: -4, dy: -4), dot: style == "dot", start: Date(), ms: Double(ms), label: label) }
@@ -283,6 +301,7 @@ enum Highlight {
 
     /// A dot of the pointer's comet tail while Tact glides it (setting click_effects; not with Reduce motion).
     static func trail(at p: CGPoint) {
+        LiquidCursor.ride(p)
         guard clickEffects, !DrawStyle.reduceMotion else { return }
         DispatchQueue.main.async {
             guard let (screen, local) = locate(p) else { return }
@@ -295,6 +314,7 @@ enum Highlight {
     /// Tact pointed at when that was on the same display and the pointer is still showing there.
     private static var lastGhost: (point: CGPoint, at: Date)? // main thread
     static func pointer(at p: CGPoint) {
+        if LiquidCursor.pointer(at: p) { return } // Tact's own cursor is out: it shows the click
         DispatchQueue.main.async {
             guard let (screen, local) = locate(p) else { return }
             var from: NSPoint?
@@ -307,6 +327,7 @@ enum Highlight {
 
     /// A short ripple where the helper clicks (setting click_effects).
     static func ripple(at p: CGPoint) {
+        if LiquidCursor.click(at: p) { return } // Tact's own cursor shows it, with its own glass ripple (whatever click_effects says)
         guard clickEffects else { return }
         DispatchQueue.main.async {
             guard let (screen, local) = locate(p) else { return }

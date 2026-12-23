@@ -81,6 +81,7 @@ func handle(_ line: String) {
         let name = args["name"] as? String ?? ""
         Out.ok(id: id, ["granted": Permissions.request(name)])
     case "observe":
+        LiquidCursor.looked() // (Tact's cursor: a sweep of light while it looks)
         do { Out.ok(id: id, try Observer.observe(ObserveArgs(args), state: state)) }
         catch { Out.error(id: id, code: "observe_failed", message: "\(error)") }
     case "act":
@@ -95,6 +96,7 @@ func handle(_ line: String) {
         state.abort = false
         let settle = (args["settle_ms"] as? NSNumber)?.intValue ?? 120
         let target = (args["target_pid"] as? NSNumber).map { pid_t($0.intValue) }.flatMap { $0 > 0 ? $0 : nil }
+        if target == nil { LiquidCursor.willAct(raw, state) } // its animation plays beside it, never before it
         actQueue.async {
             // Out of sight (target_pid): input goes to that app only; it replaces background mode.
             Hands.targetPid = target
@@ -124,10 +126,12 @@ func handle(_ line: String) {
             Hands.targetPid = nil
             state.finishAct()
             Out.ok(id: id, result)
+            LiquidCursor.didAct()
         }
     case "pill":
         // The native floating button (Pill.swift).
         Pill.shared.update(args)
+        LiquidCursor.pill(args) // (after the button's own update: the cursor buds from where it now goes)
         Out.ok(id: id, ["state": args["state"] as? String ?? NSNull()])
     case "pill_avoid":
         // {frames?: [[x, y, w, h] | [x, y], ...]} top-left global points: what Tact is about to click,
@@ -393,6 +397,10 @@ func handle(_ line: String) {
         if (args["frames"] as? Bool) == true { out["frames"] = Pill.shared.frames() }
         if let p = args["pill_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["pill_snapshot"] = Pill.shared.snapshot(to: p) }
         if (args["pill_motion"] as? Bool) == true { out["pill_motion"] = Pill.shared.motion() }
+        // Tact's own cursor, for tests: {cursor: true | "reset"} where it is and how its frames went; a PNG of it.
+        if let c = args["cursor"], (c as? Bool) == true || (c as? String) == "reset" { out["cursor"] = LiquidCursor.status(reset: (c as? String) == "reset") }
+        if let fx = args["cursor_fx"] as? [String: Any] { LiquidCursor.demo(fx) } // (an action's animation alone, for tests)
+        if let p = args["cursor_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["cursor_snapshot"] = LiquidCursor.snapshot(to: p, around: Stroke.screenPoint(args["cursor_snapshot_at"])) }
         Out.ok(id: id, out)
     case "record":
         // Show me once (Recorder.swift): {on}. Steps arrive as "demo_step" events.

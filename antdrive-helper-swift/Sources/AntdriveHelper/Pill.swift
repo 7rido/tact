@@ -215,6 +215,9 @@ final class OrbView: NSView {
         glow.shadowOffset = .zero
     }
 
+    /// The orb's two colours now (Tact's cursor carries them: LiquidCursor.swift).
+    var colors: [CGColor] { (ball.colors as? [CGColor]) ?? [] }
+
     /// What is moving now (settings {pill_motion: true}, for tests).
     var motion: [String: Any] {
         ["breathe": glow.animation(forKey: "breathe") != nil, "shimmer": !shimmer.isHidden,
@@ -717,6 +720,14 @@ final class Pill {
                    "visible_frame": Self.topLeft(screen(at: NSPoint(x: shownFrame.midX, y: shownFrame.midY)).visibleFrame)]
         }
         return out
+    }
+    /// Where Tact's cursor buds from and merges back into (LiquidCursor.swift): the round end of the glass
+    /// around the orb, where the button is going (Cocoa global), the orb's colours, and how long its own
+    /// move or growth still takes. nil while it is hidden. Main thread only.
+    func budSource() -> (centre: NSPoint, radius: CGFloat, colors: [CGColor], settle: Double)? {
+        guard built, panel.isVisible, panel.alphaValue > 0.05 else { return nil }
+        let g = shownFrame.insetBy(dx: GlassView.pad, dy: GlassView.pad), r = g.height / 2
+        return (NSPoint(x: g.minX + r, y: g.midY), r, view.orb.colors, max(0, settledAt.timeIntervalSinceNow))
     }
     /// A picture of the button (and its bubble, if one shows) as drawn now, on a dark backdrop, saved as
     /// PNG at 2x: for Tact's own setup page. Drawn from the views themselves, so nothing else on the

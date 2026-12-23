@@ -220,6 +220,7 @@
 <label class="set" title="Fastest: no cursor glide, short pauses, bigger plans and fewer looks. Every OK before risky steps stays.">Speed <select id="speed"><option value="default">Default</option><option value="fastest">Fastest ⚡</option></select></label>
 <label class="set">Cursor <select id="cursor"><option value="0">instant</option><option value="120" selected>fast</option><option value="400">easy to follow</option><option value="1200">slow</option></select></label>
 <label class="set" title="A click at a spot jumps your pointer there and straight back; Tact's own orange pointer shows where it clicks. Menus that open on hover may close before Tact can use them."><input type="checkbox" id="keepptr"> Leave my pointer where it is (Tact shows its own)</label>
+<label class="set" title="When a task starts, a drop of Tact's button pinches off and becomes Tact's own cursor: it glides to what Tact clicks while the next step is planned, shows each action (ripples for clicks, keycaps for shortcuts, ticks for typing, never what is typed), and goes back into the button at the end. It replaces the box around what Tact acts on. It never slows a task."><input type="checkbox" id="budcursor" checked> Show Tact's cursor and action animations</label>
 <label class="set" title="Tact types up to 20 letters at once. Turn this on if an app misses letters."><input type="checkbox" id="typeslow"> Type one letter at a time</label>
 <label class="set">Drawings <select id="drawcolor"><option value="#f2a33a">orange</option><option value="#3a8bf2">blue</option><option value="#2fbf71">green</option><option value="#ff5fa2">pink</option><option value="#ffd60a">yellow</option></select> <select id="drawsize"><option value="15">normal text</option><option value="20">large text</option><option value="26">extra large text</option></select></label>
 <label class="set"><input type="checkbox" id="sounds" checked> Soft sounds</label>
@@ -3023,6 +3024,9 @@ const applyCursor = () => helper.call("settings", { cursor_speed: Number($("curs
 applyCursor();
 $("keepptr").onchange = (e) => { prefs.keepPointer = e.target.checked; applyCursor(); savePrefs(); };
 $("typeslow").onchange = (e) => { prefs.typeOneByOne = e.target.checked; applyCursor(); savePrefs(); };
+// Tact's own cursor, budding out of the button (Mac helper 0.17.3+; on unless turned off): pushPill's `cursor`.
+$("budcursor").checked = prefs.budCursor !== false;
+$("budcursor").onchange = (e) => { prefs.budCursor = e.target.checked; savePrefs(); pushPill(); };
 $("cursor").onchange = async () => {
   prefs.cursor = Number($("cursor").value); applyCursor();
   await desktop.fs.mkdir(`${HOME}/.antdrive`, { recursive: true }).catch(() => {});
@@ -3555,6 +3559,11 @@ let pillLive = "", pillBubble = null;
 // The button's extras (helper 0.16): how far the current plan's steps have run (the arc), whether the
 // pointer is over it (hover: the last task, or Stop while working), the last task (double-click repeats).
 let planSteps = { done: 0, total: 0 }, pillHover = false, lastRunTask = null;
+// Tact's own cursor (Mac helper): the targets of this plan's steps still to run, in order, known as their
+// lines arrive ({ line, p }, screen points). The helper's cursor heads for the next one while the step
+// before it settles and is checked, so the glide costs no time; the ring before a step has the last word.
+let cursorAims = [];
+const dropAim = (line) => { const i = cursorAims.findIndex((x) => x.line === line); if (i >= 0) { cursorAims.splice(i, 1); pushPill(); } };
 const HELPER_16 = Number(String(hello.version).split(".")[0] ?? 0) > 0 || Number(String(hello.version).split(".")[1] ?? 0) >= 16;
 const pillFx = (fx) => { if (HELPER_16 && NATIVE_PILL) helper.call("pill", { fx }).catch(() => {}); };
 // Before Tact clicks, types into or points at something, the button (and its bubble) stands aside if
@@ -3702,6 +3711,11 @@ function pushPill() {
     else if (listening && WAKE() && !(Date.now() < errorUntil) && !done) { msg.state = "paused"; msg.text = ""; } // a blue dot: waiting for "Hey Tact"
     else if (Date.now() < errorUntil) { msg.state = "error"; msg.text = errorText; }
     else if (done) { msg.state = "done"; msg.text = "Done"; }
+    // Tact's own cursor buds out of the button while a task acts on this screen, and goes back in when it
+    // ends: present (a list, maybe empty) keeps it out, and names the targets to come. Not out of sight
+    // (the app worked in is covered), in Guide mode or a dry run (nothing is clicked).
+    if (MAC_HELPER && prefs.budCursor !== false && agent.running && !agent.guiding && !agent.dryRunning && !target)
+      msg.cursor = cursorAims.slice(0, 3).map((x) => x.p.map(Math.round));
     msg.guide = prefs.mode === "guide";
     msg.fast = FAST();
     if (HELPER_16) msg.menu = { models: [...$("tier").options].map((o) => ({ id: o.value, label: String(o.textContent).split(" · ")[0].slice(0, 40) })).slice(0, 24),
@@ -3724,6 +3738,17 @@ $("ovstop").onclick = () => agent.stop("Stopped: you pressed Stop.");
 const _status = ui.status;
 ui.status = (t) => { _status(t); overlay.caption(t); fabDetail = t; };
 
+// Where a step will point, in screen points, as soon as its plan line arrives (from the look it was
+// planned on): for Tact's own cursor, which sets off before the step itself starts.
+function aimOf(a, obs) {
+  if (!a || ["stroke", "zoom", "screenshot", "files"].includes(a.action)) return null;
+  const el = a.element != null ? (obs?.elements?.find((e) => e.id === a.element) ?? obs?.seen?.find((w) => w.id === a.element)) : null;
+  const f = el?.frame;
+  const p = f?.length === 4 ? [f[0] + f[2] / 2, f[1] + f[3] / 2]
+    : Array.isArray(a.coordinate) && a.coordinate.length === 2 ? [imgOrigin[0] + a.coordinate[0] * toScreen, imgOrigin[1] + a.coordinate[1] * toScreen]
+    : Array.isArray(a.point) && a.point.length === 2 ? a.point : null;
+  return p && p.every((v) => Number.isFinite(Number(v))) ? p.map(Number) : null;
+}
 // Where an action will land, in screen points, for the ring.
 function targetFrame(bound) {
   if (bound.element) return lastObs?.elements.find((e) => e.id === bound.element)?.frame;
@@ -4710,8 +4735,8 @@ const agent = {
           return false;
         };
         const runStep = async (line) => {
-          if (failed || planSignal.aborted || cut) return;
-          try { return await runStepInner(line); } finally { planSteps.done++; pushPill(); }
+          if (failed || planSignal.aborted || cut) return dropAim(line);
+          try { return await runStepInner(line); } finally { planSteps.done++; dropAim(line); pushPill(); }
         };
         const runStepInner = async (line) => {
           // The user is talking over the task: this step waits; if they correct it, it isn't done (silently:
@@ -4933,9 +4958,10 @@ const agent = {
           history.push(`- ${a.action} ${label ? JSON.stringify(label) : a.text ? JSON.stringify(a.text) : a.url ?? a.name ?? ""} ok${r.results?.[0]?.output?.value != null ? ` (now ${JSON.stringify(maskSecrets(r.results[0].output.value).slice(0, 60))})` : ""}`);
         };
 
-        planSteps = { done: 0, total: 0 };
+        planSteps = { done: 0, total: 0 }; cursorAims = [];
         const onLine = (line) => {
           if (line.do) planSteps.total++;
+          if (line.do && !target) { const p = aimOf(line.do, planObs); if (p) { cursorAims.push({ line, p }); pushPill(); } }
           if (line.do && line.check) planChecks = true;
           if (line.do) noteTyped(typedValueOf(line.do));
           if (line.thought) {
@@ -5176,7 +5202,7 @@ const agent = {
         convo.push({ at: Date.now(), user: task.split("\n")[0].slice(0, 240), said: String(say).slice(0, 320), did: m.steps });
         if (convo.length > CONVO_KEEP) convo.splice(0, convo.length - CONVO_KEEP);
       }
-      planSteps = { done: 0, total: 0 };
+      planSteps = { done: 0, total: 0 }; cursorAims = [];
       if (!m.dry && !m.guide && !selfTest.running) {
         const failedTask = /^(Something went wrong|I'm stuck|I keep failing|Helper|Stopped|You took over|Okay, I didn't do that|That's taking too long)/.test(say);
         pillFx(failedTask ? "fail" : m.steps > 0 || m.macro ? "done" : "");
