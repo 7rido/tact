@@ -927,7 +927,7 @@ const EXPECT_RULE = `- Proof of done (optional): when "done" is true you may add
   {"end":true,"done":true,"say":"...","expect":[{"shows":"Draft saved"},{"gone":"Untitled 3"},{"value":{"field":"Name","is":"Ada"}},{"address":"example.com/orders"}]}
   shows/gone: exact words in the screen's text; value: a field's label and its value; address: part of the
   browser's address. The app checks them on screen itself, which is quicker. Leave expect out when nothing on screen proves it.`;
-const ADDRESS_FIELD = /address|url|location|smart search|search or enter|omnibox/i;
+// (ADDRESS_FIELD: the address bar's names, defined above.)
 const expectText = (s) => normText(s).trim().replace(/^["']|["']$/g, "").replace(/[.:]+$/, "").trim();
 function expectList(end) {
   const xs = end?.expect;
