@@ -1489,11 +1489,13 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
   const visual = !!imageBlob || VISUAL_TASK.test(task) || visualFirst(obs);
   const lesson = lessonNote(task);
   if (m && lesson) m.lesson = true;
+  learnMenus(obs); // (in the background: this plan uses what is known already)
   const talk = convoText();
   const prompt = `${await plannerText(obs.app?.name, visual)}\n\n${TALK_RULE}\n\n${SELF_RULE()}${FILES() ? `\n\n${FILES_RULE}` : ""}${lesson ? `\n\n${lesson}` : ""}${talk ? `\n\nThe conversation so far (oldest first):\n${talk}` : ""}\n\nToday: ${new Date().toDateString()}\n\nTask: ${task}\n\nSo far:\n${history.slice(-25).join("\n") || "(nothing yet)"}` +
     `\n\n${describeObservation(obs, !!imageBlob && !imageNote)}${imageNote ? `\n${imageNote}` : ""}` + pointerNote(task, obs, pointer, !!imageBlob && !imageNote) + spotsNote(obs) +
     (imageBlob ? `\nWhen you click by "coordinate", add "label":"<the name of what you click>", so the place is remembered for next time.` : "") +
     (memoryNote(task, obs) ? `\n${memoryNote(task, obs)}` : "") +
+    (menuNote(obs) ? `\n${menuNote(obs)}` : "") +
     (obs.image?.crop === "window" && imageBlob && !imageNote ? `\nThe screenshot shows this app's window only (plus any open menu), not the whole screen.` : "") +
     (film.length ? `\nImages: the first ${film.length} ${film.length === 1 ? "is an earlier moment" : "are earlier moments"} of the whole screen, small, oldest first (${film.map((f) => (f.ago / 1000).toFixed(1) + " s").join(", ")} ago), so you can see what just moved. The LAST image is the screen now; "coordinate" means the last image only.` : "") +
     (clip ? `\nA short video comes first: the last ${clip.seconds} seconds of the whole screen, ending now, so you can see what just moved. The picture after it is the screen now; "coordinate" means that picture only. Judge motion from the video itself, not from captions or other text on screen.` : "") +
@@ -1929,6 +1931,18 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
     if (a.action === "key" && /^(delete|backspace|forward_?delete|del)$/i.test(a.text ?? "")) return `press ${a.text} (it may delete what is selected)`;
     if (/click$/.test(a.action) && !a.element && Array.isArray(a.point) && !a.target_label && !learnedSpotAt(a.point, planObs)) return "click at a spot that has no name";
   }
+  // A menu item by its path (learned menus): asked like a click on an item of that name, and also when a
+  // menu on the way is risky ("Share > Mail"). A plan marked risky asks for every menu step.
+  if (a.action === "menu") {
+    const path = menuPath(a), leaf = path[path.length - 1] ?? "", whole = path.join(" > ");
+    const said = whole.length <= 80 ? whole : `${path[0].slice(0, 30)} > … > ${leaf.slice(0, 60)}`; // (the item's own name is never cut off)
+    if (path.length < 2) return `choose a menu item "${said}"`;
+    if (riskyClickLabel(leaf, "MenuItem", planObs) || signupLabel({ label: leaf, role: "MenuItem" }) || path.slice(0, -1).some((p) => RISKY_LABEL.test(p) || SECURITY_LABEL.test(p)))
+      return `click "${said}"`;
+    if (shown) return `choose "${said}" (nothing has checked what it sets off here)`;
+    if (planRisk && planRisk !== "none") return `${planRisk} (menu "${said}")`;
+    return null;
+  }
   const el = a.element && planObs?.elements.find((e) => e.id === a.element);
   if (/click$/.test(a.action) && el && riskyClickLabel(el.label, el.role, planObs)) return `click "${el.label}"`;
   // Sign-ups: creating an account, agreeing to terms and ticking a terms or marketing box always get
@@ -2269,6 +2283,65 @@ function splitPieces(text) {
   }
   if (at < t.length) out.push({ text: t.slice(at).trim(), start: at, end: t.length });
   return out.filter((x) => x.text.split(/\s+/).length >= 2);
+}
+// ------------------------------------------------------------------ learned menus
+// Each app's menu bar, read once through accessibility (no menu opens; helper "menus" command) and kept in
+// ~/.antdrive/menus/<bundle id>.json with the app's version for MENU_DAYS days; the version is checked
+// once a session, cheaply. The planner is offered the items as paths ("File > Export as PDF…"), so one
+// step ({"action":"menu"}) replaces opening the menu, looking and clicking. A menu step still goes
+// through stepRisk like a click on an item of that name. Menus holding the user's own things (recent
+// files, history, bookmarks, the window list) are not read, and a private app is never read.
+// (Idea from TerpPilot, github.com/OnlyTerp/TerpPilot, Apache 2.0: Window.learn / Window.known; written anew here.)
+const MENUS_DIR = `${HOME}/.antdrive/menus`;
+const MENU_DAYS = 14, MENU_NOTE_CHARS = 2400;
+const MENU_SKIP_TOP = /^(apple|help|history|bookmarks|window|favou?rites|services)$/i;
+let menusAvail = true; // false once the helper turns out to have no "menus" command (an older helper, Windows)
+const menuBook = new Map(); // bundle id -> { app, version, items: [[menu, …, item]], savedAt }
+const menuChecked = new Set(); // bundle ids looked up this session
+const menuFile = (b) => `${MENUS_DIR}/${String(b).replace(/[^\w.-]+/g, "_").slice(0, 100)}.json`;
+const menuPath = (a) => (Array.isArray(a?.path) ? a.path.map(String) : String(a?.path ?? "").split(/\s*>\s*/)).map((s) => s.trim()).filter(Boolean);
+function learnMenus(obs) {
+  const app = obs?.app, b = app?.bundle_id;
+  if (!menusAvail || !b || app.private || app.own || onWindows() || selfTest.running || menuChecked.has(b)) return;
+  menuChecked.add(b);
+  (async () => {
+    let rec = menuBook.get(b);
+    if (!rec) {
+      rec = await desktop.fs.readFile(menuFile(b), "utf8").then((s) => JSON.parse(s)).catch(() => null);
+      if (!(rec && Array.isArray(rec.items) && Date.now() - (rec.savedAt ?? 0) < MENU_DAYS * 864e5)) rec = null;
+      if (rec) menuBook.set(b, rec);
+    }
+    const r = await helper.call("menus", { ...(rec?.version ? { known_version: rec.version } : {}), ...(target ? { target_pid: target.pid } : {}) })
+      .catch((e) => { if (/unknown (cmd|command)/i.test(e?.message ?? "")) menusAvail = false; return null; });
+    if (!r || r.same || r.private || r.own) return;
+    if (!Array.isArray(r.items)) { menusAvail = false; return; } // (a helper without the command)
+    const key = r.bundle_id || b;
+    menuChecked.add(key); // (the reply is for the app in front now, which may have changed)
+    const items = r.items.map((it) => (Array.isArray(it?.path) ? it.path : []).map((s) => maskSecrets(String(s)).slice(0, 80)))
+      .filter((p) => p.length >= 2 && !MENU_SKIP_TOP.test(p[0]) && !p.some((s) => /recent/i.test(s))).slice(0, 600);
+    const fresh = { app: String(r.app || app.name || ""), version: String(r.version ?? ""), items, savedAt: Date.now() };
+    menuBook.set(key, fresh);
+    await desktop.fs.mkdir(MENUS_DIR, { recursive: true }).catch(() => {});
+    await desktop.fs.writeFile(menuFile(key), JSON.stringify(fresh), "utf8").catch(() => {});
+  })().catch(() => {});
+}
+// The menu commands of the app in front, for the planner: grouped by menu, cut to MENU_NOTE_CHARS.
+function menuNote(obs) {
+  const rec = obs?.app?.bundle_id && !obs.app.private ? menuBook.get(obs.app.bundle_id) : null;
+  if (!rec?.items?.length) return "";
+  const groups = new Map();
+  for (const p of rec.items) { if (!groups.has(p[0])) groups.set(p[0], []); groups.get(p[0]).push(p.slice(1).join(" > ")); }
+  const lines = [];
+  let size = 0;
+  for (const [top, its] of groups) {
+    let line = `${top}: `;
+    for (const it of its) { if (size + line.length + it.length > MENU_NOTE_CHARS) break; line += `${line.endsWith(": ") ? "" : " · "}${it}`; }
+    if (line.endsWith(": ")) break;
+    lines.push(line); size += line.length + 1;
+  }
+  const ex = rec.items.find((p) => /export|new|open/i.test(p[p.length - 1])) ?? rec.items[0];
+  return `Menu commands of ${rec.app || obs.app.name}, each one step with nothing to open first ({"action":"menu","path":${JSON.stringify(ex.join(" > "))}}; ` +
+    `write the path exactly as listed, menu > item; an item may be greyed out right now):\n${maskSecretList(lines).join("\n")}`;
 }
 // What the planner is told it can run from memory as one step ({"action":"recall"}): tasks done before
 // in the app in front that share a word with this request.
@@ -3361,6 +3434,7 @@ function stepWords(a, obs) {
     case "key": return `Pressing ${clean(String(a.text ?? "a key").replace(/\b(cmd|super)\+/gi, "⌘").replace(/\bctrl\+/gi, "⌃").replace(/\b(alt|option)\+/gi, "⌥").replace(/\bshift\+/gi, "⇧"), 20)}`;
     case "scroll": return `Scrolling${a.scroll_direction ? ` ${clean(a.scroll_direction, 8)}` : ""}${on ? " in" + on : ""}`;
     case "open_app": return `Opening ${clean(a.name || "the app")}`;
+    case "menu": return `Choosing ${clean(menuPath(a).join(" › ") || "a menu item")}`;
     case "open_url": { let h = ""; try { h = new URL(String(a.url)).hostname.replace(/^www\./, ""); } catch {} return h ? `Opening ${clean(h)}` : "Opening the page"; }
     case "left_click_drag": case "stroke": return `Dragging${on}`;
     case "mouse_move": return `Pointing at${on || " the spot"}`;
@@ -3373,6 +3447,7 @@ function describeStep(a, obs) {
   const el = a.element ? obs?.elements.find((e) => e.id === a.element) : null;
   const what = el ? `"${el.label || el.value || el.role}"` : a.find != null ? `"${findSpec(a.find)?.shown ?? ""}" (when it appears)`
     : /^s\d+$/.test(a.element ?? "") ? `"${obs?.seen?.find((w) => w.id === a.element)?.text ?? a.element}"` : a.text ? JSON.stringify(String(a.text).slice(0, 60)) : a.url ?? a.name ?? a.scroll_direction ?? (a.coordinate ? `at ${a.coordinate.join(",")}` : "");
+  if (a.action === "menu") return `choose "${menuPath(a).join(" > ")}" in the menus`;
   if (a.action === "wait") return `wait ${a.ms ? `${(a.ms / 1000).toFixed(1)} s` : a.duration ? `${a.duration} s` : "a moment"}`;
   const verb = { left_click: "click", double_click: "double-click", right_click: "right-click", type: "type", key: "press", scroll: "scroll", open_url: "open", open_app: "open", wait: "wait" }[a.action] ?? a.action;
   return `${verb} ${what}`.trim();
