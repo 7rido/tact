@@ -5657,7 +5657,11 @@ const agent = {
       // and planning on what it said, for minutes).
       // (Only what the planner judged not for Tact counts: words it merely couldn't make out were often the
       // user's own, and those keep it listening as before.)
-      if (unheard && m.overheard === true) { roomTalkAt = now(); overheardRun++; if (WAKE() && overheardRun >= 2) { awakeUntil = 0; logAction({ ui: "voice: back to waiting for the wake phrase (talk nearby)" }); pushPill(); } else if (WAKE()) awakeUntil = Math.min(awakeUntil, Date.now() + 10000); }
+      // A half-heard fragment while talk not meant for Tact is going on (one such turn just before, or the
+      // room noisy) counts as that talk too: owner's Mac, 23 Dec, a few short half-heard bits of a conversation
+      // with someone else, between two overheard turns, kept it awake and answering for a minute.
+      const roomFragment = unheard && m.overheard !== true && (overheardRun >= 1 || noisyRoom());
+      if (unheard && (m.overheard === true || roomFragment)) { roomTalkAt = now(); overheardRun++; if (WAKE() && overheardRun >= 2) { awakeUntil = 0; logAction({ ui: "voice: back to waiting for the wake phrase (talk nearby)" }); pushPill(); } else if (WAKE()) awakeUntil = Math.min(awakeUntil, Date.now() + 10000); }
       else { if (!unheard) overheardRun = 0; if (WAKE() && !mutedHard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000); }
       this.voiceTurn = null;
     }
