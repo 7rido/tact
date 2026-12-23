@@ -21,6 +21,7 @@ Disclaim.reexecIfNeeded()
 Instance.claim() // one Tact at a time (Setup.swift)
 
 let state = HelperState()
+atexit { RealPointer.show() } // (the person's pointer is never left hidden)
 let cmdQueue = DispatchQueue(label: "antdrive.cmd")
 let actQueue = DispatchQueue(label: "antdrive.act")
 let chromeQueue = DispatchQueue(label: "antdrive.chrome")
@@ -37,6 +38,7 @@ Thread.detachNewThread {
         if state.shuttingDown { break }
     }
     // stdin closed: the app went away.
+    RealPointer.show()
     state.abort = true
     releaseHeldBeforeExit()
     Hands.releaseBelief()
@@ -399,7 +401,9 @@ func handle(_ line: String) {
         if (args["pill_motion"] as? Bool) == true { out["pill_motion"] = Pill.shared.motion() }
         // Tact's own cursor, for tests: {cursor: true | "reset"} where it is and how its frames went; a PNG of it.
         if let c = args["cursor"], (c as? Bool) == true || (c as? String) == "reset" { out["cursor"] = LiquidCursor.status(reset: (c as? String) == "reset") }
-        if let fx = args["cursor_fx"] as? [String: Any] { LiquidCursor.demo(fx) } // (an action's animation alone, for tests)
+        if let fx = args["cursor_fx"] as? [String: Any] { LiquidCursor.demo(fx) }
+        // (tests: the person's own mouse, as the takeover guard sees it, without touching the mouse)
+        if (args["pointer_person"] as? Bool) == true { RealPointer.person(.leftMouseDown, at: .zero) } // (an action's animation alone, for tests)
         if let p = args["cursor_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["cursor_snapshot"] = LiquidCursor.snapshot(to: p, around: Stroke.screenPoint(args["cursor_snapshot_at"])) }
         Out.ok(id: id, out)
     case "record":
@@ -484,6 +488,7 @@ func handle(_ line: String) {
         if let w = args["warm"] as? String { Voice.shared.warmUp(voice: w.isEmpty ? nil : w) }
         Out.ok(id: id, ["voices": list])
     case "shutdown":
+        RealPointer.show()
         state.abort = true
         for _ in 0..<50 where state.actRunning { usleep(10_000) }
         releaseHeldBeforeExit()

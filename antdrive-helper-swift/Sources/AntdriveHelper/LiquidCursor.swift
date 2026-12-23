@@ -122,7 +122,83 @@ enum LiquidCursor {
             return x.isFinite && y.isFinite ? CGPoint(x: x, y: y) : nil
         }.prefix(4)
         let was = lock.withLock { let w = _wanted; _wanted = on; return w }
-        DispatchQueue.main.async { if on || was { lastWanted = CACurrentMediaTime() }; on ? setAims(pts.map(cocoa)) : goHome() }
+        let ptr = (a["pointer"] as? String) == "bubble" && (a["visible"] as? Bool) != false
+        DispatchQueue.main.async {
+            if on || was { lastWanted = CACurrentMediaTime() }
+            on ? setAims(pts.map(cocoa)) : goHome()
+            pointerRequest(ptr)
+        }
+    }
+
+    // MARK: the person's own pointer (RealPointer.swift), main thread
+
+    /// pill {pointer: "bubble"}: while Tact hears a command or acts, the person's pointer is in the
+    /// button. It turns into Tact's cursor (the drop glides from where it was into the button), and the
+    /// real one is hidden. When Tact is done it comes back out of the button, gliding to where the person
+    /// had it, and shows there: never on the last thing Tact clicked. Their own mouse brings it back at
+    /// once. Never while the button is hidden, in private mode, or when the person keeps their pointer.
+    private static var ptrIn = false, ptrAsked = false, ptrLatch = false, revealing = false
+    private static var ptrHome: NSPoint?
+    private static var revealWork: DispatchWorkItem?
+    private static func pointerRequest(_ asked: Bool) {
+        let want = asked && Pill.shared.budSource() != nil && !Privacy.isOn && !Hands.keepPointer && RealPointer.canHide
+        if want && !ptrAsked { ptrLatch = false } // (a new command: the person's last takeover is over)
+        ptrAsked = want
+        if want && !ptrLatch {
+            revealWork?.cancel(); revealWork = nil
+            if revealing { revealing = false; goHome() }
+            if !ptrIn { takePointer() }
+        } else if !want && ptrIn && revealWork == nil && !revealing {
+            scheduleReveal(after: 0.8)
+        }
+    }
+    private static func takePointer() {
+        let p = NSEvent.mouseLocation
+        guard RealPointer.hide() else { return }
+        ptrIn = true; ptrHome = p
+        if phase == .gone && !calm {
+            // It turns into Tact's cursor where it is, and flows into the button.
+            tip = p; lastTip = p; morph = (1, 1, CACurrentMediaTime(), 0); phase = .out; fade = nil; opacity = 1
+            goHome()
+        } else if phase != .out { parkPointer() }
+    }
+    /// The hidden pointer waits in the button (not on the last thing clicked).
+    private static func parkPointer() {
+        guard ptrIn, !state.actRunning, let src = Pill.shared.budSource() else { return }
+        RealPointer.move(to: CGPoint(x: topLeft(src.centre)[0], y: topLeft(src.centre)[1]))
+    }
+    private static func scheduleReveal(after s: Double) {
+        let w = DispatchWorkItem { revealWork = nil; reveal() }
+        revealWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
+    }
+    /// Idle again: out of the button and back to where the person had it, then shown there.
+    private static func reveal() {
+        guard ptrIn, !ptrAsked else { return }
+        if phase != .gone && !revealing { scheduleReveal(after: 0.25); return } // (once it is back in the button)
+        let home = ptrHome ?? NSEvent.mouseLocation
+        guard !calm, Pill.shared.budSource() != nil else { finishReveal(at: home); return }
+        revealing = true
+        aims = [home]; startBud()
+        // Whatever happens to the glide, the pointer is shown within 2 s.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if revealing { finishReveal(at: home) } }
+    }
+    private static func finishReveal(at p: NSPoint) {
+        revealing = false
+        if ptrIn {
+            RealPointer.move(to: CGPoint(x: topLeft(p)[0], y: topLeft(p)[1]))
+            RealPointer.show()
+        }
+        ptrIn = false; ptrHome = nil; aims = []
+        if phase != .gone { glide = nil; phase = .fading; startFade(to: 0, dur: 0.12); wake() }
+    }
+    /// The person moved, clicked or scrolled: the pointer is theirs again, where the hardware has it.
+    static func personTookPointer() {
+        DispatchQueue.main.async {
+            revealWork?.cancel(); revealWork = nil
+            if revealing { revealing = false; if phase != .gone { phase = .fading; startFade(to: 0, dur: 0.12); wake() } }
+            ptrIn = false; ptrHome = nil; ptrLatch = true
+        }
     }
     /// The ring before a step (Highlight.show): where this step points, for sure. While the cursor is out
     /// no ring is drawn (the cursor arriving and its action's animation show the spot): true then, and the
@@ -350,7 +426,7 @@ enum LiquidCursor {
     }
 
     private static func goHome() {
-        guard phase != .gone else { return }
+        guard phase != .gone, !revealing else { return }
         let now = CACurrentMediaTime()
         if now < homeHold { // (a shake shows first)
             DispatchQueue.main.asyncAfter(deadline: .now() + (homeHold - now)) { if !wanted { goHome() } }
@@ -572,6 +648,7 @@ enum LiquidCursor {
             busy = true
             if t >= fly + mergeJoin {
                 phase = .gone; bud = nil; opacity = 0
+                parkPointer() // (the hidden pointer waits in the button too)
                 surf = (now, atan2(back.dy, back.dx), -3.5) // drawn in: a dent that springs back
             }
         case .out, .fading:
@@ -582,7 +659,10 @@ enum LiquidCursor {
                 let u = 1 - e
                 tip = NSPoint(x: u * u * g.from.x + 2 * u * e * g.ctrl.x + e * e * g.to.x, y: u * u * g.from.y + 2 * u * e * g.ctrl.y + e * e * g.to.y)
                 busy = true
-                if p >= 1 { tip = g.to; glide = nil; arrivedAt = now }
+                if p >= 1 {
+                    tip = g.to; glide = nil; arrivedAt = now
+                    if revealing, let h = aims.first, dist(tip, h) < 2 { finishReveal(at: h) }
+                }
             }
         }
         if let f = fade {
@@ -869,7 +949,10 @@ enum LiquidCursor {
                               "work_avg_ms": work.isEmpty ? 0 : work.reduce(0, +) / Double(work.count), "work_max_ms": work.max() ?? 0],
                    "clicks": ["n": clicks, "late": late, "late_ms": late > 0 ? lateMs / Double(late) : 0,
                               "early_ms": clicks - late > 0 ? earlyMs / Double(clicks - late) : 0],
-                   "cpu_ms": cpu]
+                   "cpu_ms": cpu,
+                   "pointer": ["hidden": RealPointer.hidden, "hides": RealPointer.counts.hides, "shows": RealPointer.counts.shows,
+                               "in": ptrIn, "asked": ptrAsked, "person": ptrLatch, "revealing": revealing, "can_hide": RealPointer.canHide,
+                               "home": ptrHome.map(topLeft) as Any? ?? NSNull()]]
             if reset { intervals = []; work = []; clicks = 0; late = 0; lateMs = 0; earlyMs = 0; glides = 0 }
         }
         if Thread.isMainThread { read() } else { DispatchQueue.main.sync(execute: read) }
