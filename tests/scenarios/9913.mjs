@@ -43,11 +43,11 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
   const notEarly = [];
   for (const task of ["click the second result and scroll down", "search for salt and pepper", "scroll down until you see the example heading and click it",
     "keep scrolling and tell me when you see the example picture", "type hello and scroll down", "scroll down and then a bit more please",
-    "open the example settings and click the second result", "go back and click the second result"]) {
+    "open the example settings and click the second result", "go back and click the second result", "scroll down and click this"]) {
     const x = await late(task);
     if (x) notEarly.push({ task, moves: x.moves, first: x.firstAt });
   }
-  t("no early step for a click, a search, a scroll that only goes with the rest, typing, an unknown app or a key that isn't harmless", !notEarly.length, JSON.stringify(notEarly));
+  t("no early step for a click, a search, a scroll that only goes with the rest, typing, an unknown app, a key that isn't harmless or words about the pointer", !notEarly.length, JSON.stringify(notEarly));
   const clickFirst = await run("click the delete button and scroll down", [E("e1", "Button", "Delete")], CLICK1, "no");
   t("a risky first part (click Delete, then scroll) is never done early: it asks first", clickFirst.moves.length === 0 && clickFirst.asked.some((q) => /delete/i.test(q)), JSON.stringify(clickFirst));
 

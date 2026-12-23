@@ -71,7 +71,13 @@ enum Menus {
         AXUIElementSetMessagingTimeout(ax, AX.messagingTimeout)
         guard let bar = AX.attr(ax, "AXMenuBar").flatMap(AX.asElement) else { throw HelperError("no menu bar") }
         let shown = path.joined(separator: " > ")
-        guard var at = kids(bar).first(where: { name($0) == path[0] }) else { throw HelperError("no menu \"\(path[0])\" in \(app.localizedName ?? "this app")") }
+        // Only the menus that are read are pressed: not the Apple menu, Help, History, the window list, recent items.
+        let tops = kids(bar)
+        if skipTop.contains(path[0]) || path.contains(where: { $0.localizedCaseInsensitiveContains("recent") })
+            || (tops.first.map { name($0) == path[0] } ?? false) {
+            throw HelperError("\"\(shown)\" is in a menu Tact doesn't use; do it another way")
+        }
+        guard var at = tops.dropFirst().first(where: { name($0) == path[0] }) else { throw HelperError("no menu \"\(path[0])\" in \(app.localizedName ?? "this app")") }
         for t in path.dropFirst() {
             let items = kids(at).filter { AX.role($0) == "AXMenu" }.flatMap { kids($0) }.filter { AX.role($0) == "AXMenuItem" }
             guard let next = items.first(where: { name($0) == t }) else { throw HelperError("no menu item \"\(shown)\" (it may have another name now)") }

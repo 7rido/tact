@@ -53,6 +53,19 @@ export default async ({ a, t, sleep, J, E, filler, acts, prompts }) => {
   r = await run("make the example text bold", J({ thought: "menu", risk: "other" }, { do: { action: "menu", path: "Format > Font > Bold" } }, { end: true, done: true, say: "Done." }));
   t("in a plan marked risky every menu step asks", r.asked.some((q) => /Font > Bold/.test(q)) && r.moves.length === 0, JSON.stringify(r));
 
+  // A security item behind a long path gets a real question, never the review countdown.
+  const prefs = globalThis.__done?.prefs, review0 = prefs?.review;
+  if (prefs) prefs.review = "countdown";
+  r = await run("remove the example editor", J({ thought: "menu", risk: "other" }, { do: { action: "menu", path: "Example Editor > Uninstall Example Editor…" } }, { end: true, done: true, say: "Done." }));
+  if (prefs) prefs.review = review0;
+  t("an Uninstall menu item asks with a real question, even with the review countdown on", !!prefs && r.asked.some((q) => /Uninstall/.test(q)) && !globalThis.__confirms.some((c) => c.countdown) && r.moves.length === 0, JSON.stringify({ asked: r.asked, confirms: globalThis.__confirms, moves: r.moves }));
+  // In a terminal, Edit > Paste runs a pasted line, as cmd+v does: every menu step there asks.
+  globalThis.__obsHook = (o) => ({ ...o, app: { name: "Terminal", bundle_id: "com.example.terminal", pid: 11 }, elements: [E("e1", "TextArea", "shell"), ...filler] });
+  books["com.example.terminal"] = { app: "Terminal", version: "1", items: [["Edit", "Paste"]] };
+  front = "com.example.terminal";
+  r = await run("paste the example line", J({ thought: "menu", risk: "none" }, { do: { action: "menu", path: "Edit > Paste" } }, { end: true, done: true, say: "Done." }));
+  t("Edit > Paste in a terminal asks first", r.asked.some((q) => /run a command in Terminal/.test(q)) && r.moves.length === 0, JSON.stringify(r.asked));
+
   // 4. Saved books: a newer version is read again, an expired one too, the same version is not.
   globalThis.__files.set(file("com.example.viewer"), JSON.stringify({ app: "Example Viewer", version: "3.0 30", items: [["View", "Old Item"]], savedAt: Date.now() - DAY }));
   globalThis.__files.set(file("com.example.old"), JSON.stringify({ app: "Example Old", version: "1.0 1", items: [["File", "Stale Item"]], savedAt: Date.now() - 30 * DAY }));

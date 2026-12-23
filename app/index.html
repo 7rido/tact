@@ -1495,7 +1495,7 @@ async function planStream({ task, history, obs, imageBlob, signal, onLine, image
     `\n\n${describeObservation(obs, !!imageBlob && !imageNote)}${imageNote ? `\n${imageNote}` : ""}` + pointerNote(task, obs, pointer, !!imageBlob && !imageNote) + spotsNote(obs) +
     (imageBlob ? `\nWhen you click by "coordinate", add "label":"<the name of what you click>", so the place is remembered for next time.` : "") +
     (memoryNote(task, obs) ? `\n${memoryNote(task, obs)}` : "") +
-    (menuNote(obs) ? `\n${menuNote(obs)}` : "") +
+    (menuNote(obs) && !(extWouldPlan(!!imageBlob) && !EXT_TRUST()) ? `\n${menuNote(obs)}` : "") + // (those plans' menu steps would all ask)
     (obs.image?.crop === "window" && imageBlob && !imageNote ? `\nThe screenshot shows this app's window only (plus any open menu), not the whole screen.` : "") +
     (film.length ? `\nImages: the first ${film.length} ${film.length === 1 ? "is an earlier moment" : "are earlier moments"} of the whole screen, small, oldest first (${film.map((f) => (f.ago / 1000).toFixed(1) + " s").join(", ")} ago), so you can see what just moved. The LAST image is the screen now; "coordinate" means the last image only.` : "") +
     (clip ? `\nA short video comes first: the last ${clip.seconds} seconds of the whole screen, ending now, so you can see what just moved. The picture after it is the screen now; "coordinate" means that picture only. Judge motion from the video itself, not from captions or other text on screen.` : "") +
@@ -1807,6 +1807,7 @@ const SPLIT_HOLD = /^(?:until|till|when|whenever|while|unless|if|so|more|a bit|a
 function splitLead(task, obs) {
   const line = String(task ?? "").split("\n")[0].trim();
   if (/\b(?:no|nope|not|actually|wait|sorry|instead|rather|i mean|scratch that)\b/i.test(line)) return null;
+  if (pointsAt(line)) return null; // "scroll down and click this": the plan reads what the pointer is on first
   const sep = line.match(SPLIT_SEP());
   if (!sep || !sep.index) return null;
   const piece = line.slice(0, sep.index).trim(), rest = line.slice(sep.index + sep[0].length).trim();
@@ -1937,6 +1938,7 @@ function stepRisk(a, planObs, planRisk, task = "", { opened = null, prev = null 
     const path = menuPath(a), leaf = path[path.length - 1] ?? "", whole = path.join(" > ");
     const said = whole.length <= 80 ? whole : `${path[0].slice(0, 30)} > … > ${leaf.slice(0, 60)}`; // (the item's own name is never cut off)
     if (path.length < 2) return `choose a menu item "${said}"`;
+    if (term) return `run a command in ${term} (menu "${said}")`; // Edit > Paste there runs a pasted line, as cmd+v does
     if (riskyClickLabel(leaf, "MenuItem", planObs) || signupLabel({ label: leaf, role: "MenuItem" }) || path.slice(0, -1).some((p) => RISKY_LABEL.test(p) || SECURITY_LABEL.test(p)))
       return `click "${said}"`;
     if (shown) return `choose "${said}" (nothing has checked what it sets off here)`;
@@ -2140,7 +2142,8 @@ function finishCountdown(ok) {
 const HARD_RISK = /send|post|reply|tweet|publish|message field|delete|trash|remove|erase|empty|backspace|purchase|buy|pay|checkout|order|account|password|security|privacy|transfer/i;
 // Also always an explicit OK (never the review countdown): a command in a terminal, and a click on a
 // security or permission button ("Always Allow", "Uninstall", "Log Out" ...).
-const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"));
+const hardAsk = (risk) => HARD_RISK.test(risk) || /^run a command in /.test(risk) || (/^click "/.test(risk) && securityClickLabel(risk.slice(7, -1), "Button"))
+  || (/^click "[^"]* > /.test(risk) && securityClickLabel(risk.slice(7, -1).split(" > ").pop(), "Button")); // a menu path: its item is judged on its own
 function undoSend() {
   if (!sendState) return false;
   clearTimeout(sendState.timer);
@@ -2327,7 +2330,7 @@ function learnMenus(obs) {
 }
 // The menu commands of the app in front, for the planner: grouped by menu, cut to MENU_NOTE_CHARS.
 function menuNote(obs) {
-  const rec = obs?.app?.bundle_id && !obs.app.private ? menuBook.get(obs.app.bundle_id) : null;
+  const rec = menusAvail && obs?.app?.bundle_id && !obs.app.private ? menuBook.get(obs.app.bundle_id) : null;
   if (!rec?.items?.length) return "";
   const groups = new Map();
   for (const p of rec.items) { if (!groups.has(p[0])) groups.set(p[0], []); groups.get(p[0]).push(p.slice(1).join(" > ")); }
