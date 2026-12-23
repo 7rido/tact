@@ -33,6 +33,7 @@ setup=(
   5401 'KEY=1 PREFS={"model":"ext:minimax:MiniMax-M4"}'   # a model of the user's own, through the helper
   36 'OVERLAY=unavailable PREFS={"sounds":true,"overlay":true}'  # Tact.app / Tact.exe: the window can't become the floating button
   7101 'HELPER_VERSION=0.16.3-swift APPS=Safari,Chrome,Notes,Calendar,Mail,Music,Finder PREFS={"speak":false}'  # plan while you talk: the Mac helper, some apps
+  8301 'HELPER_VERSION=0.16.3-swift PREFS={"speak":false}'  # talk in the room mid-task
   7601 'HELPER_VERSION=0.16.3-swift PREFS={"speak":false} MACROS=$MACROS_7601'  # talking over a task: the Mac helper, a remembered 30-step task
 )
 # Remembered tasks and older settings, as the page saves them (~/.antdrive/macros.json, prefs.json).

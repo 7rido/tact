@@ -3362,7 +3362,17 @@ function describeStep(a, obs) {
 //  * Anything else (a filler, an echo, the same task again, "after that, …") lets go: it carries on.
 //  * The hold lets go by itself after 10 s; time held doesn't count toward a step's or a wait's time.
 // While held the helper ends the sentence after 0.45 s of quiet (on the Mac helper, with fast voice on).
-const HOLD_MAX_MS = 10000;
+const HOLD_MAX_MS = 4000; // (10 s before 23 Dec: with a video playing nearby every step waited it out)
+// Talk in the room that isn't for Tact (a video, the TV, people nearby): heard while waiting for "Hey Tact",
+// a turn the planner judged overheard, or a long stretch heard mid-task. For 2 minutes after it, words
+// heard during a task hold its hands, or change it, only when they sound like a correction to Tact
+// ("no, …", "wait", "actually …", "Tact, …"). Owner's Mac, 22 Dec: a programme playing held steps for
+// 10 s and turned into "corrections" that replanned tasks again and again.
+let roomTalkAt = -Infinity; // (now() counts from when the page started)
+const ROOM_TALK_MS = 120000;
+const noisyRoom = () => now() - roomTalkAt < ROOM_TALK_MS;
+const CORRECTION_CUE = /^(?:(?:hey\s+)?tact\b|no\b|nope\b|not\b|wait\b|stop\b|hold on\b|hang on\b|actually\b|instead\b|don'?t\b|use\b|try\b|the other\b|go back\b|undo\b|cancel\b|sorry\b|i meant?\b|i said\b|wrong\b|that'?s (?:not|wrong)\b)/i;
+const soundsLikeCorrection = (t) => CORRECTION_CUE.test(String(t ?? "").replace(LEADING_SOUNDS, "").trim());
 let talkHold = null;  // { since, cap }: the hands are held (see holdHands)
 let heldTotal = 0;    // ms held so far, in all (handsClock)
 let holdCapped = false; // the 10 s ran out: no new hold until this sentence ends (or the task does)
@@ -3370,7 +3380,7 @@ let holdCapped = false; // the 10 s ran out: no new hold until this sentence end
 const handsClock = () => now() - heldTotal - (talkHold ? now() - talkHold.since : 0);
 function holdHands() {
   if (talkHold || holdCapped || !agent.running && !(heardFast && now() < heardFast.until + NOISE_WAIT_MS)) return;
-  talkHold = { since: now(), cap: setTimeout(() => { holdCapped = true; releaseHands("10 s passed"); }, HOLD_MAX_MS) };
+  talkHold = { since: now(), cap: setTimeout(() => { holdCapped = true; releaseHands(`${HOLD_MAX_MS / 1000} s passed`); }, HOLD_MAX_MS) };
   setEndpoint(FAST_ENDPOINT_MS);
   ui.status("Listening…"); pushPill();
 }
@@ -3410,6 +3420,10 @@ const agent = {
     if (q) { enqueue(q[1].trim()); return; }
     const norm = (t) => t.toLowerCase().replace(/^(yeah|yes|ok(ay)?|so|um+|uh+)[,\s]+/, "").replace(/[^a-z0-9 ]/g, "").trim();
     if (norm(text) === norm(this.task.split("\n")[0])) { ui.log(`(same as the current task, still on it): ${text}`); return; }
+    // A long stretch heard mid-task is talk in the room; and while the room is talking, only what sounds like
+    // a correction to Tact changes the task (see noisyRoom).
+    if (!this.fromAgent && text.split(/\s+/).length > 30) roomTalkAt = now();
+    if (!this.fromAgent && noisyRoom() && !soundsLikeCorrection(text)) { logAction({ ui: `(mid-task: ${text.split(/\s+/).length} word(s) of talk nearby, not a correction)` }); return; }
     this.inbox.push(text);
     ui.log(`you (mid-task): ${text}`);
     this.planCtrl?.abort();
@@ -4626,7 +4640,7 @@ const agent = {
       // and planning on what it said, for minutes).
       // (Only what the planner judged not for Tact counts: words it merely couldn't make out were often the
       // user's own, and those keep it listening as before.)
-      if (unheard && m.overheard === true) { overheardRun++; if (WAKE() && overheardRun >= 2) { awakeUntil = 0; logAction({ ui: "voice: back to waiting for the wake phrase (talk nearby)" }); pushPill(); } else if (WAKE()) awakeUntil = Math.min(awakeUntil, Date.now() + 10000); }
+      if (unheard && m.overheard === true) { roomTalkAt = now(); overheardRun++; if (WAKE() && overheardRun >= 2) { awakeUntil = 0; logAction({ ui: "voice: back to waiting for the wake phrase (talk nearby)" }); pushPill(); } else if (WAKE()) awakeUntil = Math.min(awakeUntil, Date.now() + 10000); }
       else { if (!unheard) overheardRun = 0; if (WAKE() && !mutedHard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000); }
       this.voiceTurn = null;
     }
@@ -5762,6 +5776,7 @@ function talksOver(shown) {
   if (!t || t.split(/\s+/).every((x) => FILLER.test(x))) return false;
   if (echoesLastReply(t) || (!aec && (sayProc || Date.now() - lastSpokenAt < 1500))) return false;
   if (answersQuestion(t) || queueLead(t)) return false;
+  if (noisyRoom() && !soundsLikeCorrection(t)) return false; // (talk in the room: only what sounds said to Tact)
   return true;
 }
 helper.on("stt_partial", ({ text }) => {
@@ -5988,6 +6003,7 @@ function heardSentence({ text }) {
   }
   if (!awake()) { // waiting for "Hey Tact": dropped here, on this Mac (only that something was heard is logged)
     if (!/^(?:hey|hi|hello|ok|okay)\b/i.test(bare)) logAction({ ui: `heard ${text.split(/\s+/).length} word(s) while waiting: not the wake phrase` });
+    if (text.split(/\s+/).length >= 4) roomTalkAt = now(); // (talk in the room: see noisyRoom)
     return;
   }
   if (WAKE()) awakeUntil = Date.now() + AWAKE_MS;
