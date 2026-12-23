@@ -811,6 +811,94 @@ function checkPasses(check, obs) {
     return words.length >= 2 && words.every((w) => hay.includes(w));
   });
 }
+// ------------------------------------------------------------------ the plan's own proof of done
+// The end line may carry checks that Tact judges itself from the screen's text, instead of asking a
+// model whether the task is done (~0.5 s or more). An idea from TerpPilot (github.com/OnlyTerp/TerpPilot,
+// Apache 2.0: its TerpPilot.shows, Window.holds and the "fresh" test in run); rewritten here.
+//   "expect":[{"shows":"text"},{"gone":"text"},{"value":{"field":"Name","is":"Ada"}},{"address":"example.com/x"}]
+// Strict on purpose: the exact words (no "all the words somewhere" as for a step's check), one field
+// by that name, an address only from the browser's own address field. Anything else, or a check of
+// another kind, makes the whole list unusable: then the task is checked as before.
+const EXPECT_RULE = `- Proof of done (optional): when "done" is true you may add "expect" to the end line, 1-3 checks
+  that are true only once the task worked and were NOT true before you started (not just the text you typed):
+  {"end":true,"done":true,"say":"...","expect":[{"shows":"Draft saved"},{"gone":"Untitled 3"},{"value":{"field":"Name","is":"Ada"}},{"address":"example.com/orders"}]}
+  shows/gone: exact words in the screen's text; value: a field's label and its value; address: part of the
+  browser's address. The app checks them on screen itself, which is quicker. Leave expect out when nothing on screen proves it.`;
+const ADDRESS_FIELD = /address|url|location|smart search|search or enter|omnibox/i;
+const expectText = (s) => normText(s).trim().replace(/^["']|["']$/g, "").replace(/[.:]+$/, "").trim();
+function expectList(end) {
+  const xs = end?.expect;
+  if (!Array.isArray(xs) || !xs.length || xs.length > 4) return null;
+  const ok = (x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x) || Object.keys(x).length !== 1) return false;
+    if ("shows" in x || "gone" in x) { const s = x.shows ?? x.gone; return typeof s === "string" && expectText(s).length >= 3; }
+    if ("address" in x) return typeof x.address === "string" && x.address.trim().length >= 4;
+    if ("value" in x) { const v = x.value; return !!v && typeof v === "object" && typeof v.field === "string" && normName(v.field).length >= 1 && typeof v.is === "string"; }
+    return false;
+  };
+  return xs.every(ok) ? xs : null;
+}
+// The screen's words, as checkPasses reads them; noSeen: without the words read from the pixels.
+const screenHay = (obs, noSeen = false) => normText([obs.app?.name, obs.window?.title, obs.window?.path, ...(obs.texts ?? []),
+  ...obs.elements.flatMap((e) => [e.label, e.value]), ...(noSeen ? [] : (obs.seen ?? []).map((w) => w.text))].filter(Boolean).join("\n"));
+const bareAddress = (s) => String(s ?? "").trim().toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+function expectHolds(x, obs, noSeen = false) {
+  if (!obs) return false;
+  if ("shows" in x) return screenHay(obs, noSeen).includes(expectText(x.shows));
+  if ("gone" in x) return !screenHay(obs, noSeen).includes(expectText(x.gone));
+  if ("value" in x) {
+    const want = normName(x.value.field);
+    const fields = obs.elements.filter((e) => FIELD_ROLES.has(String(e.role ?? "").replace(/^AX/, "")) && normName(e.label ?? "") === want);
+    return fields.length === 1 && expectText(fields[0].value ?? "") === expectText(x.value.is);
+  }
+  if ("address" in x) {
+    if (!BROWSER_APP.test(obs.app?.name ?? "")) return false;
+    const want = bareAddress(x.address);
+    const have = [obs.web?.host, ...obs.elements.filter((e) => /^(AX)?(TextField|ComboBox|SearchField)$/.test(e.role ?? "") && ADDRESS_FIELD.test(e.label ?? "")).map((e) => e.value)]
+      .filter((v) => typeof v === "string" && v.trim()).map(bareAddress);
+    return have.some((h) => h.includes(want));
+  }
+  return false;
+}
+// Judged by looking again until they hold: up to 1.5 s, or on a web page up to 4 s, ending once the
+// page has held still for 0.7 s (after 1.3 s). One look only when once is set. They count as proof only
+// if at least one of them did NOT hold at the task's first look (first): text that was already there
+// proves nothing. So only in the app that was in front then, and only with the same kind of look (the
+// first look may have had no Chrome connection's text, or no words read from the pixels): another app's
+// text may have been there all along. A "gone" check also needs two looks in a row that agree (a page
+// between two screens shows neither). -> { ok, why, looks }
+async function judgeExpect(checks, first, { web = false, once = false, ocr = false, signal = null } = {}) {
+  if (!checks?.length) return { ok: false, why: "none", looks: 0 };
+  if (checks.every((x) => expectHolds(x, first))) return { ok: false, why: "already true at the start", looks: 0 };
+  const stop = () => !!signal?.aborted;
+  const firstApp = String(first?.app?.name ?? "").toLowerCase();
+  const gones = checks.some((x) => "gone" in x);
+  const sig = (o) => `${o.app?.name}\0${o.window?.title}\0${(o.texts ?? []).slice(0, 40).join("\u0001")}\0${o.elements.slice(0, 80).map((e) => `${e.role}:${e.label ?? ""}=${e.value ?? ""}`).join("\u0001")}`.replace(/\d+/g, "#"); // (a clock running is not news)
+  const t0 = handsClock();
+  let looks = 0, last = "", still = t0, heldBefore = "", why = "not on screen";
+  for (;;) {
+    let o = await observe({ image: false }); looks++;
+    if (ocr && !checks.every((x) => expectHolds(x, o))) o = await observe({ image: false, ocr: true });
+    const s = sig(o), t = handsClock();
+    if (s !== last) { last = s; still = t; }
+    if (stop()) return { ok: false, why: "stopped", looks };
+    const sameApp = String(o.app?.name ?? "").toLowerCase() === firstApp;
+    if (!sameApp) return { ok: false, why: "the app in front isn't the one at the start", looks };
+    if (o.web && !first?.web) return { ok: false, why: "the first look had no Chrome connection", looks };
+    if (checks.every((x) => expectHolds(x, o))) {
+      // Fresh: not true at the first look; a word read from the pixels counts only if the first look read them too.
+      const pixelsThen = !!first?.ocrTried || !!first?.seen?.length;
+      const fresh = checks.filter((x) => !expectHolds(x, first) && (pixelsThen || expectHolds(x, o, true)));
+      if (!fresh.length) return { ok: false, why: "already true at the start", looks };
+      if (!gones || heldBefore === s) return { ok: true, looks };
+      heldBefore = s; why = "not settled";
+    } else { heldBefore = ""; why = "not on screen"; }
+    if (once && (!heldBefore || looks >= 2)) return { ok: false, why, looks };
+    const el = t - t0;
+    if (web ? el > 4000 || (el > 1300 && t - still > 700) : el > 1500) return { ok: false, why, looks };
+    await helper.once("screen_settled", 150, signal);
+  }
+}
 // ------------------------------------------------------------------ targets found by name
 // {"find":"Export"} or {"find":{"label":"Save","role":"Button","nth":2}} in place of "element": the
 // target is looked up in the newest screen text when the step runs, so one plan can click things on
@@ -964,6 +1052,7 @@ How to plan:
   text. Ask for a screenshot only for pictures, canvas or unlabeled UI.
 - The last step's check is taken as proof that the task is done: make it something only true when
   it is done (the submitted-result text, the new file name in the right folder).
+${EXPECT_RULE}
 - Files in Finder, by keyboard (predictable, no screenshot needed):
   go to any folder: open_app Finder, key cmd+shift+g, type the path ("~/Folder/Sub"), key Return;
   the window title is then the folder's name. Select an item: type its name quickly (type-select)
@@ -1034,7 +1123,7 @@ async function plannerTextFresh(appName, visual) {
   const mine = await userNotes(appName);
   const bg = target ? OUT_RULE() : BACKGROUND_RULE();
   if (!base) return [SYSTEM_PROMPT, LATE_RULE(), LIVE_RULE(), mine, bg, SPEED_RULE(), priv].filter(Boolean).join("\n\n");
-  return [base.trim(), LATE_RULE(), LIVE_RULE(), vis?.trim(), tips?.trim() && `Tips:\n${tips.trim()}`, app?.trim() && `Tips for ${appName}:\n${app.trim()}`, mine, bg, SPEED_RULE(), priv, SAFETY_RULES]
+  return [base.trim(), LATE_RULE(), LIVE_RULE(), vis?.trim(), tips?.trim() && `Tips:\n${tips.trim()}`, app?.trim() && `Tips for ${appName}:\n${app.trim()}`, mine, bg, EXPECT_RULE, SPEED_RULE(), priv, SAFETY_RULES]
     .filter(Boolean).join("\n\n");
 }
 // The user's own notes live apart from the planner tips (~/.antdrive/notes/<App>.md and
@@ -3965,6 +4054,9 @@ const agent = {
         ui.log(`the done-check's proof isn't on screen again: ${v.unproven}`);
         return { ...v, unconfirmed: true };
       };
+      // The task's first look, before anything was done: the plan's own proof of done must not
+      // already be true on it (see judgeExpect).
+      const firstLook = obs;
       const startApp = obs.app?.name ?? null;
       this.firstApp = startApp; this.firstKey = imgKey(obs); this.startWin = obs.window?.title ?? "";
       // A task the user showed once also answers to "do <its name>", "<its name> again", "... for me".
@@ -4499,6 +4591,21 @@ const agent = {
             // File and size steps don't show on screen: a plan made only of them is taken at its results.
             // A plan of size steps alone reports what was really changed, not what the model expected to change.
             if (screenSteps === 0) v = { complete: true, say: lookSaid.length === stepNo ? lookSaid.join(" ") : end.say };
+            // The plan named its own proof ("expect") and it shows now, and didn't at the task's first look:
+            // judged here from the screen's text, no model asked. Never for a risky plan. Missing,
+            // malformed or not seen: checked as before. (Fastest says done at once and checks in the
+            // background: there it gets one look only, so a miss costs no waiting.)
+            const expect = !v && (!header.risk || header.risk === "none") ? expectList(end) : null;
+            if (expect) {
+              const te = now();
+              const j = await judgeExpect(expect, firstLook, { web: BROWSER_APP.test(lastObs?.app?.name ?? planObs.app?.name ?? ""), once: FAST(), ocr: ocrFor(lastObs), signal: planSignal });
+              m.expectMs = (m.expectMs ?? 0) + Math.round(now() - te);
+              // Stopped, or the user spoke, while it looked: as after a step (never on to "done").
+              if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
+              if (this.planCtrl.signal.aborted) { obs = await observe({ image: false }); continue; }
+              if (j.ok) { v = { complete: true, say: end.say }; m.expectProof = (m.expectProof ?? 0) + 1; ui.log(`the plan's own ${expect.length === 1 ? "check" : `${expect.length} checks`} held on screen: done`); }
+              else { m.expectMiss = (m.expectMiss ?? 0) + 1; ui.log(`the plan's own checks didn't prove it (${j.why}): checking the usual way`); }
+            }
             const offDone = history.filter((h) => /^- (files|appearance) .*\bok\b/.test(h)).slice(-8);
             const vTask = offDone.length ? `${task}\n(Already done off screen, and not visible there; take these as given:\n${offDone.join("\n")})` : task;
             // Fastest, a plan with no risk and nothing failed: say done now and check in the
