@@ -53,7 +53,15 @@ enum TakeoverGuard {
             Out.event("guard_reenabled", [:])
             return Unmanaged.passUnretained(event)
         }
-        if event.getIntegerValueField(.eventSourceUserData) == adMagic { return Unmanaged.passUnretained(event) }
+        if event.getIntegerValueField(.eventSourceUserData) == adMagic {
+            // Tact moved the pointer itself (a glide, or putting it back after a kept-pointer click):
+            // the user's own movement is measured from where it now is, so a resting hand that nudges
+            // the mouse right after Tact jumped it isn't taken for a big move. Only the place moves on:
+            // what the user's hand has added up so far, and when, stays (a hand grabbing the mouse in
+            // the middle of a glide still adds up to a takeover).
+            if type == .mouseMoved { lastMove = (event.location, lastMove?.t ?? .distantPast) }
+            return Unmanaged.passUnretained(event)
+        }
 
         if type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == 53 { // Escape
             let now = Date()

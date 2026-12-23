@@ -24,7 +24,12 @@ final class RingView: NSView {
     var marks: [Mark] = []
     /// Where the pointer has just been while Tact moved it: a short comet tail (350 ms).
     var trail: [Ripple] = []
-    var isIdle: Bool { ring == nil && ripples.isEmpty && marks.isEmpty && trail.isEmpty }
+    /// Tact's own pointer, when the user keeps theirs (Hands.keepPointer): it slides from where Tact
+    /// last pointed to the spot it clicks (160 ms), stays a moment and fades (gone after 1.6 s).
+    struct Ghost { var from: NSPoint?; var to: NSPoint; var start: Date }
+    var ghost: Ghost?
+    static let ghostSlide = 0.16, ghostLife = 1.6
+    var isIdle: Bool { ring == nil && ripples.isEmpty && marks.isEmpty && trail.isEmpty && ghost == nil }
     override var isOpaque: Bool { false }
 
     /// Drops finished animations; returns whether anything is still showing.
@@ -32,6 +37,7 @@ final class RingView: NSView {
         if let r = ring, now.timeIntervalSince(r.start) * 1000 >= r.ms { ring = nil }
         ripples.removeAll { now.timeIntervalSince($0.start) >= 0.4 }
         trail.removeAll { now.timeIntervalSince($0.start) >= 0.35 }
+        if let g = ghost, now.timeIntervalSince(g.start) >= Self.ghostLife { ghost = nil }
         marks.removeAll { $0.ms > 0 && now.timeIntervalSince($0.start) * 1000 >= $0.ms }
         return !isIdle
     }
@@ -62,6 +68,7 @@ final class RingView: NSView {
             Highlight.color.withAlphaComponent(0.55 * a).setFill()
             NSBezierPath(ovalIn: NSRect(x: d.center.x - rad, y: d.center.y - rad, width: rad * 2, height: rad * 2)).fill()
         }
+        if let g = ghost { drawGhost(g, now) }
         for rp in ripples {
             let p = now.timeIntervalSince(rp.start) / 0.4
             let e = 1 - pow(1 - p, 2)
@@ -69,6 +76,33 @@ final class RingView: NSView {
             let path = NSBezierPath(ovalIn: NSRect(x: rp.center.x - rad, y: rp.center.y - rad, width: rad * 2, height: rad * 2))
             stroke(path, alpha: 1 - p, fill: p < 0.35)
         }
+    }
+
+    /// An arrow pointer in Tact's colour with a white edge, so it can't be taken for the user's own.
+    private func drawGhost(_ g: Ghost, _ now: Date) {
+        let t = now.timeIntervalSince(g.start)
+        let slide = DrawStyle.reduceMotion || g.from == nil ? 1 : min(1, t / Self.ghostSlide)
+        let e = 1 - pow(1 - slide, 3)
+        let from = g.from ?? g.to
+        let tip = NSPoint(x: from.x + (g.to.x - from.x) * e, y: from.y + (g.to.y - from.y) * e)
+        let alpha = min(1, max(0, (Self.ghostLife - t) / 0.4))
+        guard alpha > 0.01 else { return }
+        // The classic arrow, tip at the spot (view coordinates grow upwards, so the body hangs below).
+        let k = 1.15
+        let pts: [(Double, Double)] = [(0, 0), (0, -17), (4, -13), (7, -20), (10, -19), (7, -12), (12, -12)]
+        let path = NSBezierPath()
+        for (i, q) in pts.enumerated() {
+            let v = NSPoint(x: tip.x + q.0 * k, y: tip.y + q.1 * k)
+            if i == 0 { path.move(to: v) } else { path.line(to: v) }
+        }
+        path.close()
+        path.lineJoinStyle = .round
+        NSGraphicsContext.saveGraphicsState()
+        let sh = NSShadow(); sh.shadowColor = NSColor(white: 0, alpha: 0.45 * alpha); sh.shadowBlurRadius = 3; sh.shadowOffset = NSSize(width: 0, height: -1); sh.set()
+        Highlight.color.withAlphaComponent(alpha).setFill(); path.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        path.lineWidth = 1.5
+        NSColor.white.withAlphaComponent(alpha).setStroke(); path.stroke()
     }
 
     /// The words for a ring, in a small capsule just below it (above it near a display's bottom),
@@ -253,6 +287,21 @@ enum Highlight {
         DispatchQueue.main.async {
             guard let (screen, local) = locate(p) else { return }
             present(screen) { v in v.trail.append(.init(center: local.origin, start: Date())); if v.trail.count > 40 { v.trail.removeFirst(v.trail.count - 40) } }
+        }
+    }
+
+    /// Tact's own pointer at a spot it clicks while the user keeps theirs (Hands.keepPointer). Shown
+    /// whatever click_effects says: it is how the user follows the clicks. It slides from the last spot
+    /// Tact pointed at when that was on the same display and the pointer is still showing there.
+    private static var lastGhost: (point: CGPoint, at: Date)? // main thread
+    static func pointer(at p: CGPoint) {
+        DispatchQueue.main.async {
+            guard let (screen, local) = locate(p) else { return }
+            var from: NSPoint?
+            if let l = lastGhost, Date().timeIntervalSince(l.at) < RingView.ghostLife,
+               let (s0, l0) = locate(l.point), displayID(s0) == displayID(screen) { from = l0.origin }
+            lastGhost = (p, Date())
+            present(screen) { $0.ghost = .init(from: from, to: local.origin, start: Date()) }
         }
     }
 

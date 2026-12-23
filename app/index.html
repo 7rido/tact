@@ -219,6 +219,8 @@
 <label class="set" title="Sends, deletes, purchases, submits, Return and account changes always wait for your OK">Before risky steps <select id="review"><option value="ask">Always wait for my OK</option><option value="countdown">Count down 5 s for low-risk steps</option></select></label>
 <label class="set" title="Fastest: no cursor glide, short pauses, bigger plans and fewer looks. Every OK before risky steps stays.">Speed <select id="speed"><option value="default">Default</option><option value="fastest">Fastest ⚡</option></select></label>
 <label class="set">Cursor <select id="cursor"><option value="0">instant</option><option value="120" selected>fast</option><option value="400">easy to follow</option><option value="1200">slow</option></select></label>
+<label class="set" title="A click at a spot jumps your pointer there and straight back; Tact's own orange pointer shows where it clicks. Menus that open on hover may close before Tact can use them."><input type="checkbox" id="keepptr"> Leave my pointer where it is (Tact shows its own)</label>
+<label class="set" title="Tact types up to 20 letters at once. Turn this on if an app misses letters."><input type="checkbox" id="typeslow"> Type one letter at a time</label>
 <label class="set">Drawings <select id="drawcolor"><option value="#f2a33a">orange</option><option value="#3a8bf2">blue</option><option value="#2fbf71">green</option><option value="#ff5fa2">pink</option><option value="#ffd60a">yellow</option></select> <select id="drawsize"><option value="15">normal text</option><option value="20">large text</option><option value="26">extra large text</option></select></label>
 <label class="set"><input type="checkbox" id="sounds" checked> Soft sounds</label>
 <label class="set"><input type="checkbox" id="ovpref"> Floating button instead of this window (Tact reloads once)</label>
@@ -2842,8 +2844,14 @@ syncAI();
 $("sounds").onchange = (e) => { prefs.sounds = e.target.checked; desktop.fs.writeFile(PREFS, JSON.stringify(prefs), "utf8").catch(() => {}); };
 // Cursor glide speed (helper 0.5+): ms per 1000 points, each glide capped by the helper.
 if (prefs.cursor != null) $("cursor").value = String(prefs.cursor);
-const applyCursor = () => helper.call("settings", { cursor_speed: Number($("cursor").value) }).catch(() => {});
+// With it the helper's hands settings (0.17.3+; older helpers ignore them): the user keeps their pointer
+// (off unless they turn it on) and typing in chunks (on unless they ask for one letter at a time).
+$("keepptr").checked = prefs.keepPointer === true; $("typeslow").checked = prefs.typeOneByOne === true;
+const applyCursor = () => helper.call("settings", { cursor_speed: Number($("cursor").value),
+  keep_pointer: prefs.keepPointer === true, type_chunks: prefs.typeOneByOne !== true }).catch(() => {});
 applyCursor();
+$("keepptr").onchange = (e) => { prefs.keepPointer = e.target.checked; applyCursor(); savePrefs(); };
+$("typeslow").onchange = (e) => { prefs.typeOneByOne = e.target.checked; applyCursor(); savePrefs(); };
 $("cursor").onchange = async () => {
   prefs.cursor = Number($("cursor").value); applyCursor();
   await desktop.fs.mkdir(`${HOME}/.antdrive`, { recursive: true }).catch(() => {});
@@ -4074,8 +4082,16 @@ const agent = {
     const sigArgs = box ? { rect: box, ...(target ? { target_pid: target.pid } : {}) } : null;
     const sig0 = box ? (await helper.call("region_sig", sigArgs).catch(() => null))?.sig : null;
     if (!risk && talkHold && await this.waitHands(null)) return HELD_RESULT; // (they started talking just now)
+    // The same words typed again in this task: the first go may have been dropped by an app that takes
+    // typing only one letter at a time, so this go is typed that way (the helper's one_by_one).
+    let sendAct = bound;
+    if (m && a.action === "type" && typeof a.text === "string" && a.text) {
+      m.typedTexts ??= new Set();
+      if (m.typedTexts.has(a.text)) sendAct = { ...bound, one_by_one: true };
+      m.typedTexts.add(a.text);
+    }
     const t0 = now();
-    const r = await helper.call("act", { actions: [bound], settle_ms: FAST() ? 40 : 120, background: !!prefs.background && !target, fast: FAST() && !prefs.background,
+    const r = await helper.call("act", { actions: [sendAct], settle_ms: FAST() ? 40 : 120, background: !!prefs.background && !target, fast: FAST() && !prefs.background,
       ...(target ? { target_pid: target.pid } : {}) });
     // Out of sight, opening an app or a page changes which app the task works in.
     if (target && r.results?.[0]?.ok && ["open_app", "open_url"].includes(a.action)) await this.pin(true);
