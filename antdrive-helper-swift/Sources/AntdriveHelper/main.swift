@@ -44,6 +44,12 @@ Thread.detachNewThread {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 Highlight.setUp()
+// A display added, removed or resized (the lid closed, a monitor unplugged): the page is told, so a step aimed
+// at a spot on the old layout isn't done (idea from flashcua, written anew).
+NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+    Out.event("display_changed", ["displays": NSScreen.screens.count,
+                                  "frames": NSScreen.screens.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] }])
+}
 app.run()
 
 func handle(_ line: String) {
