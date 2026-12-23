@@ -913,6 +913,9 @@ Line 1:  {"thought":"<one short sentence>","risk":"none|send|delete|purchase|sub
 Then up to 15 step lines, in order:
          {"do":{<action>},"check":"<text that will be visible on screen after this step>"}
 Last:    {"end":true,"done":<true only if the task will be complete after these steps>,"say":"<short spoken sentence>"}
+When the words were plainly not said to you (someone talking nearby, a video or the TV, a sentence cut off mid-way that asks
+nothing), do nothing and say nothing: {"end":true,"done":true,"overheard":true,"say":""}. When they might be the user's own
+request, misheard, plan or ask as usual.
 
 Actions (computer use toolset names). Prefer "element" over "coordinate" (image pixels):
  {"action":"left_click","element":"e12"}  also right_click, double_click, triple_click; "text":"cmd" holds modifiers
@@ -4334,7 +4337,7 @@ const agent = {
           }
           // (the no-op catch only marks a "No" or a stop as seen while the plan is still streaming; `await chain` below still gets it)
           else if (line.do) { chain = chain.then(() => runStep(line)); chain.catch(() => {}); }
-          else if (line.end) end = line;
+          else if (line.end) { end = line; if (line.overheard === true) m.overheard = true; }
           // An unreadable line stops the plan there, in order: the steps before it finish first, then
           // the plan counts as failed and is made again. (Before, a dropped "type" line still let the
           // "key Return" after it run.) Its text goes to the next plan only, masked: not to the log, and
@@ -4520,7 +4523,8 @@ const agent = {
       // user's own, and a question back ("Did you mean Chrome or Safari?") must be heard and
       // answered (owner's Mac, 19 Dec).
       const inTalk = !!(this.prevTurn && (this.prevTurn.acted || this.prevTurn.woke) && Date.now() - this.prevTurn.at < 60000);
-      const unheard = this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say);
+      const unheard = (this.voiceTurn?.woke === false && !inTalk && !m.steps && !m.dry && !m.guide && UNHEARD_SAY.test(say))
+        || (!!this.voiceTurn && m.overheard === true && !m.steps && !m.dry && !m.guide);
       if (unheard) m.unheard = true;
       if (!m.dry && !m.guide) this.prevTurn = { acted: m.steps > 0, woke: this.voiceTurn?.woke !== false, at: Date.now() };
       // A takeover pauses: "continue" in the next 5 minutes carries the task on (see RESUME_RE). So
@@ -4569,7 +4573,13 @@ const agent = {
       if (unheard) { caption(NOT_HEARD, "me"); pushPill(); }
       else if (say) speak(say);
       // The follow-up needs no "Hey Tact" for a while after a reply: 25 s (45 s picked up a video's talk).
-      if (WAKE() && !mutedHard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000);
+      // Talk that wasn't for Tact doesn't keep it awake: 10 s more after one such turn, and after two in a row
+      // it goes back to waiting for "Hey Tact" (owner's Mac, 22 Dec: a programme playing nearby kept it awake,
+      // and planning on what it said, for minutes).
+      // (Only what the planner judged not for Tact counts: words it merely couldn't make out were often the
+      // user's own, and those keep it listening as before.)
+      if (unheard && m.overheard === true) { overheardRun++; if (WAKE() && overheardRun >= 2) { awakeUntil = 0; logAction({ ui: "voice: back to waiting for the wake phrase (talk nearby)" }); pushPill(); } else if (WAKE()) awakeUntil = Math.min(awakeUntil, Date.now() + 10000); }
+      else { if (!unheard) overheardRun = 0; if (WAKE() && !mutedHard) awakeUntil = Math.max(awakeUntil, Date.now() + 25000); }
       this.voiceTurn = null;
     }
   },
@@ -5505,7 +5515,7 @@ const AWAKE_MS = 45000;
 let awakeUntil = 0, mutedHard = false;
 // Whether the words being collected now were started on purpose ("Hey Tact", the talk key, a long
 // press), or only heard in the open window after a reply. voiceTurn hands that to agent.run.
-let heardWoke = false, voiceTurn = null;
+let heardWoke = false, voiceTurn = null, overheardRun = 0; // overheardRun: turns in a row that weren't for Tact
 // Tact's own words when it couldn't make out what it heard (measured on the owner's Mac, 17-19 Dec:
 // these replies, after speech heard without "Hey Tact", were mostly a video or people nearby).
 const UNHEARD_SAY = /\b(?:didn't|did not|couldn't|could not)\s+(?:quite\s+)?(?:catch|make out|hear|understand)\b|\bonly\s+(?:caught|heard|got)\b|\bstill only catching\b|\bnot sure what you(?:'d| would)?\s*(?:mean|meant|like|want)|\b(?:someone else|other people)\b[^.?!]*\b(?:talking|speaking|nearby)\b|\bbackground (?:audio|talk|speech|noise|sound)\b|\bpicking up\b[^.?!]*\b(?:video|tv|audio|sound)\b/i;
@@ -5636,7 +5646,7 @@ function awake() {
 }
 function wakeUp(quiet = false) {
   const was = awake();
-  mutedHard = false; awakeUntil = Date.now() + AWAKE_MS; heardWoke = true;
+  mutedHard = false; awakeUntil = Date.now() + AWAKE_MS; heardWoke = true; overheardRun = 0;
   if (!was) { earcon("listen"); logAction({ ui: "voice: awake" }); pillFx("wake"); }
   if (!was && !quiet) { if (fabOn) bubble("I'm listening.", 2500); ui.status("Listening. Just talk."); }
   pushPill();
