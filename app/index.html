@@ -1789,6 +1789,33 @@ function leadAction(task) {
   }
   return null;
 }
+// A request in two parts whose first part is a plain, harmless command: "scroll down and click the
+// second result", "press escape, then open the example report". That part runs at once with no model
+// (as a quick command would), and the planner is told it was done and plans only the rest. Only steps
+// that touch nothing (harmlessStep: a scroll, opening an app or a known site, keys that only move
+// around), and stepRisk must have nothing to ask: never a click, never a typed word.
+// (Idea from TerpPilot, github.com/OnlyTerp/TerpPilot, Apache 2.0: reflex.parts and run.quickly; written anew here.)
+// (made on first use: PIECE_VERB is defined further down)
+let splitSep = null;
+const SPLIT_VERB = () => `${PIECE_VERB}|tell|read|summari[sz]e|explain|what|which|give|check|describe|see|watch|write|fill|download|bookmark|like|follow|mute|skip|refresh|reload`;
+const SPLIT_SEP = () => splitSep ??= new RegExp(`\\s*(?:,\\s*(?:and\\s+)?then\\b|\\band then\\b|\\bthen\\b|,?\\s*after that\\b|;)\\s*|\\s*(?:,\\s*|\\s+)and\\s+(?=(?:(?:can|could) you |please |also |just )*(?:${SPLIT_VERB()})\\b)`, "i");
+// The rest only qualifies the first part ("scroll down until …", "… then a bit more"), or the sentence
+// changes its mind: not two requests.
+const SPLIT_HOLD = /^(?:until|till|when|whenever|while|unless|if|so|more|a bit|a little|again|stop|keep)\b/i;
+function splitLead(task, obs) {
+  const line = String(task ?? "").split("\n")[0].trim();
+  if (/\b(?:no|nope|not|actually|wait|sorry|instead|rather|i mean|scratch that)\b/i.test(line)) return null;
+  const sep = line.match(SPLIT_SEP());
+  if (!sep || !sep.index) return null;
+  const piece = line.slice(0, sep.index).trim(), rest = line.slice(sep.index + sep[0].length).trim();
+  if (!piece || rest.split(/\s+/).length < 2 || SPLIT_HOLD.test(rest)) return null;
+  // "Again", "more", "keep scrolling": they repeat what Tact did last, which is not this request's first part.
+  if (/\b(again|more|keep|repeat|further|once)\b/i.test(piece)) return null;
+  const tc = tactic(piece, obs);
+  if (!tc?.actions?.length || tc.actions.length > 3) return null;
+  if (!tc.actions.every((a) => harmlessStep(a) && !stepRisk(a, obs, "none", piece))) return null;
+  return { actions: tc.actions, piece, rest, note: tc.actions.map((a) => describeStep(a, obs)).join(", ") };
+}
 const titleCase = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
 
 // ------------------------------------------------------------------ safety gate
@@ -4036,15 +4063,23 @@ const agent = {
 
       // Lead step: "open Safari and …" / "go to apple.com and …" — the first clause needs no model,
       // so it runs now (~0.3 s) and Claude plans the rest from the screen it leads to.
-      const lead = !say && !m.macro && !m.pieces && !interrupted && leadAction(task);
+      // Or any plain, harmless first part of a request in two parts (splitLead): "scroll down and click
+      // the second result" scrolls now, and the planner is told so and plans only the rest.
+      const lead = !say && !m.macro && !m.pieces && !interrupted && !isShown && (leadAction(task) || splitLead(task, obs));
       if (lead) {
-        const r = await this.runAction(lead.action, obs, "none", m);
-        if (r.results?.[0]?.ok) {
-          trace.push({ do: lead.action });
-          history.push(`- ${lead.note} ok (already done; don't repeat it)`);
-          await helper.once("screen_settled", 600);
-          obs = await observe({ image: false });
+        let ok = true;
+        for (const a of lead.actions ?? [lead.action]) {
+          const r = await this.runAction(a, obs, "none", m);
+          if (!r.results?.[0]?.ok) { ok = false; break; }
+          trace.push({ do: a });
         }
+        if (ok) {
+          m.lead = lead.piece ? "split" : "open";
+          history.push(lead.piece ? `- This part was already done, with no model: "${lead.piece}" (${lead.note}). Don't repeat it; do only the rest: "${lead.rest}".`
+            : `- ${lead.note} ok (already done; don't repeat it)`);
+          if (lead.piece) ui.log(`done first, no model: ${lead.piece}`);
+        }
+        if (ok || lead.piece) { await helper.once("screen_settled", 600); obs = await observe({ image: false }); }
       }
 
       let zoomNext = false;
@@ -6033,7 +6068,7 @@ function speculate(text) {
   // 235 spoken answers, none planned ahead, first step at 3.0 s against 1.9 s when planned ahead).
   if (!CONVERSATION || agent.running || (!sample && !(HELPER_12 && extChoice() && keyHas[extChoice().provider.id]))) return;
   if (guideFor(text) || dryFor(text)) return; // guide and dry-run plans are drawn, not run
-  if (tactic(text, lastObs) || leadAction(text) || macros[macroKey(text)]) return; // those are instant anyway
+  if (tactic(text, lastObs) || leadAction(text) || splitLead(text, lastObs) || macros[macroKey(text)]) return; // those are instant anyway (a plan made now would repeat the first part)
   const task = pendingWrap(text);
   const s = { text, task, t0: now(), ctrl: new AbortController(), lines: [], sink: null, done: null, obs: null, quick: quickStartFor(task) };
   s.done = (async () => {
