@@ -415,13 +415,15 @@ func handle(_ line: String) {
         let aec = (args["aec"] as? Bool) ?? true
         let endpointMs = (args["endpoint_ms"] as? NSNumber)?.intValue
         Task {
-            do { Out.ok(id: id, try await Listener.shared.start(localeID: locale, continuous: continuous, aec: aec, endpointMs: endpointMs, vocabulary: Array((args["vocabulary"] as? [String] ?? []).prefix(40)))) }
+            do { Out.ok(id: id, try await Listener.shared.start(localeID: locale, continuous: continuous, aec: aec, endpointMs: endpointMs, vocabulary: Array((args["vocabulary"] as? [String] ?? []).prefix(40)),
+                                                                testAudio: Listener.TestAudio.from(args))) }
             catch let e as SttError { Out.error(id: id, code: e.code, message: e.description) }
             catch { Out.error(id: id, code: "speech_unavailable", message: "\(error)") }
         }
     case "stt_config":
         guard #available(macOS 26, *) else { Out.ok(id: id, [:]); return }
-        Out.ok(id: id, Listener.shared.configure(endpointMs: (args["endpoint_ms"] as? NSNumber)?.intValue))
+        Out.ok(id: id, Listener.shared.configure(endpointMs: (args["endpoint_ms"] as? NSNumber)?.intValue, flush: args["flush"] as? String,
+                                                 flushAfterMs: (args["flush_after_ms"] as? NSNumber)?.intValue, simulate: args["simulate"] as? String))
     case "stt_mute":
         guard #available(macOS 26, *) else { Out.ok(id: id, ["muted": false]); return }
         let on = (args["on"] as? Bool) ?? true

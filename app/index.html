@@ -6218,7 +6218,21 @@ $("cmd").addEventListener("input", () => {
   if (v.split(/\s+/).length >= 2 && !agent.running)
     typedTimer = setTimeout(() => { if ($("cmd").value.trim() === v && !heardBuf && !agent.running) { speculate(v); if (spec) spec.typed = true; } }, 700);
 });
-helper.on("stt_state", ({ state }) => { if (state === "idle" && listening) setListening(false); });
+// The helper opens the microphone again by itself when it goes quiet for good or another one is chosen;
+// echo cancellation can come back on or go off then, and without it replies are muted while listening.
+// A Mac's own microphone that gives nothing at all is off (lid closed): say so instead of seeming deaf.
+let micSaidQuiet = false;
+helper.on("stt_state", ({ state, aec: echo, why, restarted } = {}) => {
+  if (state === "idle" && listening) setListening(false);
+  if (!listening) return;
+  if (state === "listening" && micSaidQuiet) { micSaidQuiet = false; ui.status("The microphone hears sound again."); ui.log("microphone: sound again"); }
+  if (state === "listening" && typeof echo === "boolean" && echo !== aec) { aec = echo; ui.log(`microphone: echo cancellation ${aec ? "back on" : "off, so replies are muted while listening"}`); }
+  if (state === "listening" && restarted) ui.log(`microphone: opened again (${restarted === "device_changed" ? "another microphone was chosen" : "it had stopped sending sound"})`);
+  if (state === "no_input") {
+    const t = why === "silent" ? "The microphone hears nothing at all: is the lid closed, or the microphone switched off?" : "The microphone stopped. Tact keeps trying to open it again.";
+    micSaidQuiet = true; ui.status(t); ui.log(`⚠ ${t}`);
+  }
+});
 helper.on("stt_speech_start", () => { if (awake()) shutUp(); });
 helper.on("stt_partial", ({ text }) => { if (awake() && !WAKE_RE.test(text ?? "")) earlyLead(text); });
 // The native button's clicks and its right-click menu.
