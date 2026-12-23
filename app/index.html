@@ -3555,7 +3555,7 @@ $("pill").addEventListener("contextmenu", (e) => {
 });
 $("tofab").onclick = () => setFab(true);
 let bubbleTimer = null;
-let pillLive = "", pillBubble = null;
+let pillLive = "", pillBubble = null, hearingAt = 0; // (hearingAt: when words of a command last came in)
 // The button's extras (helper 0.16): how far the current plan's steps have run (the arc), whether the
 // pointer is over it (hover: the last task, or Stop while working), the last task (double-click repeats).
 let planSteps = { done: 0, total: 0 }, pillHover = false, lastRunTask = null;
@@ -3716,6 +3716,15 @@ function pushPill() {
     // (the app worked in is covered), in Guide mode or a dry run (nothing is clicked).
     if (MAC_HELPER && prefs.budCursor !== false && agent.running && !agent.guiding && !agent.dryRunning && !target)
       msg.cursor = cursorAims.slice(0, 3).map((x) => x.p.map(Math.round));
+    // The person's own pointer goes into the button while Tact hears a command (words coming in, or a
+    // sentence just heard) or acts on this screen: it turns into Tact's cursor, and comes back out to where
+    // they had it once Tact is idle (Mac helper; older helpers ignore it). Their own mouse always brings it
+    // back. Not while the button is hidden, in private mode, out of sight or in background mode, when they
+    // keep their pointer, or with the setting off; never while Tact is asleep or muted (not awake).
+    const hearing = (listening && awake() && Date.now() - hearingAt < 2500) || !!heardTimer;
+    if (MAC_HELPER && prefs.budCursor !== false && prefs.keepPointer !== true && !prefs.background && !prefs.privateOn && !prefs.pillHidden && !target && msg.visible
+      && (hearing || (agent.running && !agent.guiding && !agent.dryRunning)))
+      msg.pointer = "bubble";
     msg.guide = prefs.mode === "guide";
     msg.fast = FAST();
     if (HELPER_16) msg.menu = { models: [...$("tier").options].map((o) => ({ id: o.value, label: String(o.textContent).split(" · ")[0].slice(0, 40) })).slice(0, 24),
@@ -6387,6 +6396,7 @@ helper.on("stt_partial", ({ text }) => {
   const w = String(text ?? "").match(WAKE_RE), lw = w ? null : learnedWake(text);
   if (!awake() && !w && lw == null) return; // waiting for "Hey Tact": nothing is shown, planned or sent anywhere
   const shown = w ? wakeRest(w) : lw ?? text;
+  if (String(shown ?? "").trim()) hearingAt = Date.now(); // (a command is coming in: the person's pointer goes into the button)
   $("cmd").value = shown;
   if (talksOver(shown)) holdHands();
   heardSettle(shown);

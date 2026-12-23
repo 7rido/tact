@@ -62,6 +62,8 @@ enum TakeoverGuard {
             if type == .mouseMoved { lastMove = (event.location, lastMove?.t ?? .distantPast) }
             return Unmanaged.passUnretained(event)
         }
+        // The person's own mouse while Tact holds their pointer in its button: shown at once (RealPointer).
+        if type != .keyDown { RealPointer.person(type, at: event.location) }
 
         if type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == 53 { // Escape
             let now = Date()
