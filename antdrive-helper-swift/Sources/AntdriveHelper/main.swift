@@ -403,7 +403,11 @@ func handle(_ line: String) {
         if let c = args["cursor"], (c as? Bool) == true || (c as? String) == "reset" { out["cursor"] = LiquidCursor.status(reset: (c as? String) == "reset") }
         if let fx = args["cursor_fx"] as? [String: Any] { LiquidCursor.demo(fx) }
         // (tests: the person's own mouse, as the takeover guard sees it, without touching the mouse)
-        if (args["pointer_person"] as? Bool) == true { RealPointer.person(.leftMouseDown, at: .zero) } // (an action's animation alone, for tests)
+        if (args["pointer_person"] as? Bool) == true { RealPointer.person(.leftMouseDown, at: .zero) }
+        // (tests, pointer dry run only: the main thread stops answering for a while, as in a hang)
+        if RealPointer.dry, let ms = (args["pointer_hang_ms"] as? NSNumber)?.doubleValue, ms > 0, ms <= 10_000 {
+            DispatchQueue.main.async { Thread.sleep(forTimeInterval: ms / 1000) }
+        } // (an action's animation alone, for tests)
         if let p = args["cursor_snapshot"] as? String, p.hasPrefix("/"), p.hasSuffix(".png") { out["cursor_snapshot"] = LiquidCursor.snapshot(to: p, around: Stroke.screenPoint(args["cursor_snapshot_at"])) }
         Out.ok(id: id, out)
     case "record":

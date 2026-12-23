@@ -3,8 +3,8 @@
 # hidden, moved or shown, each would-be hide, show and move is written to a log, and the state is read
 # back. Every path must end with the pointer shown, the hides and shows balanced: a task that ends, a
 # stop, the person's own mouse, private mode, keeping the pointer, a hidden button and the helper quitting.
-# (The takeover guard still listens: moving your own mouse during the run shows the would-be pointer,
-# as it should, and fails the checks that expect it hidden. Keep your hands off for the ~15 s.)
+# (The person's real mouse is left out of the dry run (Guard.swift), so using the Mac meanwhile doesn't matter;
+# the takeover is simulated with pointer_person instead.)
 #   python3 tests/pointerbubble.py <built helper> [--live [--out DIR]]
 # --live is the one live run, on the repo's test window only, with the pointer really hidden: the
 # pointer is moved onto the test window, goes into the button while a made-up command comes in, Tact
@@ -122,6 +122,10 @@ t("  and the same command doesn't hide it again", not P()["hidden"])
 pill(state="idle", text=""); time.sleep(0.5)
 pill(state="listening", text="Listening…", pointer="bubble"); time.sleep(0.2)
 t("  a new command does", P()["hidden"])
+# 4b. The helper hangs while it's hidden: the watchdog shows it within about 2.5 s.
+h.call("settings", {"pointer_hang_ms": 3500}); time.sleep(3.8)
+p = P()
+t("a hang while hidden: the watchdog shows it again", not p["hidden"] and "watchdog" in log(), (p, log()[-3:]))
 # 5. Stopped mid-way (the page stops asking): shown within about 2 s.
 pill(state="idle", text=""); time.sleep(2.6)
 t("stopped: shown again, balanced", balanced(P()), P())

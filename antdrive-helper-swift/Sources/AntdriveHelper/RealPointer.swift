@@ -55,6 +55,7 @@ enum RealPointer {
             }
             _hidden = true; _hides += 1
             note("hide")
+            startWatchdog()
             return true
         }
     }
@@ -67,6 +68,29 @@ enum RealPointer {
             note("show")
         }
     }
+    // A watchdog: if the helper's main thread stops answering while the pointer is hidden (a hang),
+    // nothing else would show it again, so a background timer does. The main thread beats every 0.25 s;
+    // after 2 s without a beat the pointer is shown. Started on the first hide, and cheap while shown.
+    private static var beat = Date(), watching = false
+    private static let watchQueue = DispatchQueue(label: "pointer-watchdog", qos: .userInteractive)
+    private static var watchTimer: DispatchSourceTimer?
+    static let hangAfter: TimeInterval = 2
+    private static func startWatchdog() { // (called with lock held)
+        beat = Date()
+        guard !watching else { return }
+        watching = true
+        DispatchQueue.main.async {
+            Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in lock.withLock { beat = Date() } }
+        }
+        let t = DispatchSource.makeTimerSource(queue: watchQueue)
+        t.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        t.setEventHandler {
+            let stale = lock.withLock { _hidden && Date().timeIntervalSince(beat) > hangAfter }
+            if stale { note("watchdog"); show() }
+        }
+        t.resume(); watchTimer = t
+    }
+
     /// Moves it, as Tact moves it (a tagged event, so the takeover guard doesn't take it for the person).
     static func move(to p: CGPoint) {
         note("move \(Int(p.x)),\(Int(p.y))")
