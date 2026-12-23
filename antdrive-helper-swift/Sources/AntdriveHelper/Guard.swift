@@ -63,7 +63,9 @@ enum TakeoverGuard {
             return Unmanaged.passUnretained(event)
         }
         // The person's own mouse while Tact holds their pointer in its button: shown at once (RealPointer).
-        if type != .keyDown { RealPointer.person(type, at: event.location) }
+        // (In the pointer dry run nothing is really hidden, so the person's real mouse is left out of it
+        // and the run is the same whether or not someone uses the Mac; it simulates the takeover instead.)
+        if type != .keyDown, !RealPointer.dry { RealPointer.person(type, at: event.location) }
 
         if type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == 53 { // Escape
             let now = Date()
