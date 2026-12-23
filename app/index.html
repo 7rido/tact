@@ -4591,23 +4591,34 @@ const agent = {
             // File and size steps don't show on screen: a plan made only of them is taken at its results.
             // A plan of size steps alone reports what was really changed, not what the model expected to change.
             if (screenSteps === 0) v = { complete: true, say: lookSaid.length === stepNo ? lookSaid.join(" ") : end.say };
-            // The plan named its own proof ("expect") and it shows now, and didn't at the task's first look:
-            // judged here from the screen's text, no model asked. Never for a risky plan. Missing,
-            // malformed or not seen: checked as before. (Fastest says done at once and checks in the
-            // background: there it gets one look only, so a miss costs no waiting.)
-            const expect = !v && (!header.risk || header.risk === "none") ? expectList(end) : null;
-            if (expect) {
-              const te = now();
-              const j = await judgeExpect(expect, firstLook, { web: BROWSER_APP.test(lastObs?.app?.name ?? planObs.app?.name ?? ""), once: FAST(), ocr: ocrFor(lastObs), signal: planSignal });
-              m.expectMs = (m.expectMs ?? 0) + Math.round(now() - te);
-              // Stopped, or the user spoke, while it looked: as after a step (never on to "done").
-              if (this.ctrl.signal.aborted) throw new StopTask(this.stopReason || "Stopped.");
-              if (this.planCtrl.signal.aborted) { obs = await observe({ image: false }); continue; }
-              if (j.ok) { v = { complete: true, say: end.say }; m.expectProof = (m.expectProof ?? 0) + 1; ui.log(`the plan's own ${expect.length === 1 ? "check" : `${expect.length} checks`} held on screen: done`); }
-              else { m.expectMiss = (m.expectMiss ?? 0) + 1; ui.log(`the plan's own checks didn't prove it (${j.why}): checking the usual way`); }
-            }
             const offDone = history.filter((h) => /^- (files|appearance) .*\bok\b/.test(h)).slice(-8);
             const vTask = offDone.length ? `${task}\n(Already done off screen, and not visible there; take these as given:\n${offDone.join("\n")})` : task;
+            // The plan named its own proof ("expect") and it shows now, and didn't at the task's first look:
+            // judged here from the screen's text, no model asked. Never for a risky plan. Missing,
+            // malformed or not seen: checked as before. The done-check model starts at the same moment, so
+            // a proof that doesn't show costs no extra time: whichever settles it first wins (the proof
+            // holding, or the model's answer, which is then used as before). (Fastest says done at once and
+            // checks in the background: there the proof gets one look only.)
+            const expect = !v && (!header.risk || header.risk === "none") ? expectList(end) : null;
+            let early = null; // { ctl, tv, p }: the done-check, already under way
+            if (expect) {
+              const te = now(), answered = new AbortController();
+              if (!FAST()) {
+                const ctl = new AbortController(), sig = AbortSignal.any([this.ctrl.signal, ctl.signal]);
+                early = { ctl, tv: now(), p: observe({ image: false, ocr: ocrFor(lastObs) }).then((o) => verifyDone(vTask, o, sig, doneSteps(history))).catch(() => null) };
+                // (an answer that can't be used doesn't end the looking)
+                early.p.then((bv) => { if (typeof bv?.complete === "boolean") answered.abort(); });
+              }
+              const j = await judgeExpect(expect, firstLook, { web: BROWSER_APP.test(lastObs?.app?.name ?? planObs.app?.name ?? ""), once: FAST(), ocr: ocrFor(lastObs), signal: AbortSignal.any([planSignal, answered.signal]) });
+              m.expectMs = (m.expectMs ?? 0) + Math.round(now() - te);
+              // Stopped, or the user spoke, while it looked: as after a step (never on to "done").
+              if (this.ctrl.signal.aborted) { early?.ctl.abort(); throw new StopTask(this.stopReason || "Stopped."); }
+              if (this.planCtrl.signal.aborted) { early?.ctl.abort(); obs = await observe({ image: false }); continue; }
+              if (j.ok) {
+                early?.ctl.abort(); early = null; // the model's answer isn't needed: cancelled
+                v = { complete: true, say: end.say }; m.expectProof = (m.expectProof ?? 0) + 1; ui.log(`the plan's own ${expect.length === 1 ? "check" : `${expect.length} checks`} held on screen: done`);
+              } else { m.expectMiss = (m.expectMiss ?? 0) + 1; ui.log(`the plan's own checks didn't prove it (${answered.signal.aborted ? "the done-check answered first" : j.why}): checking the usual way`); }
+            }
             // Fastest, a plan with no risk and nothing failed: say done now and check in the
             // background; a "not done" shows in the pill and the log afterwards.
             if (!v && FAST() && (!header.risk || header.risk === "none") && !history.some((h) => /FAILED|not found/.test(h))) {
@@ -4619,8 +4630,8 @@ const agent = {
             }
             if (!v) {
               ui.status("Checking the result…"); this.phase = null;
-              const tv = now();
-              v = proven(await verifyDone(vTask, await observe({ image: false, ocr: ocrFor(lastObs) }), this.ctrl.signal, doneSteps(history)).catch(() => null));
+              const tv = early?.tv ?? now();
+              v = proven(await (early ? early.p : verifyDone(vTask, await observe({ image: false, ocr: ocrFor(lastObs) }), this.ctrl.signal, doneSteps(history)).catch(() => null)));
               m.modelMs += now() - tv; m.verifies = (m.verifies ?? 0) + 1;
             }
             if (v && v.complete === false) {

@@ -22,14 +22,15 @@ export default async (ctx) => {
       then ?? J({ thought: "it isn't", risk: "none" }, { end: true, done: true, say: "It isn't tidied yet." })];
     globalThis.__verifyText = verify ?? '{"complete": true, "why": "", "say": "Verified."}';
     globalThis.__sampleDelayMs = MODEL_MS;
-    const v0 = globalThis.__verifies ?? 0;
+    const v0 = globalThis.__verifies ?? 0; globalThis.__stats = null;
     const timer = yes ? setInterval(() => emit("pill_click", { button: "yes" }), 200) : null;
     const t0 = Date.now();
     if (k >= words.length) throw new Error("9912: more tasks than words (a repeated task would run from memory)");
     try { await a.run(`tidy the example list ${words[k++]}`); while (a.running) await sleep(10); } finally { if (timer) clearInterval(timer); }
     const ms = Date.now() - t0;
     await sleep(800); // (a done-check in the background has come back by now)
-    return { ms, verifies: (globalThis.__verifies ?? 0) - v0, say: a.lastSay };
+    // verifies: done-check calls started; checked: one was waited for (the task's stats say "verified").
+    return { ms, verifies: (globalThis.__verifies ?? 0) - v0, checked: / · verified/.test(globalThis.__stats ?? ""), say: a.lastSay };
   }
   const show = (r) => JSON.stringify(r);
   const saved = { texts: ["Example saved"] };
@@ -41,35 +42,37 @@ export default async (ctx) => {
   console.log(`MEASURE time to done, a native app: done-check model ${plain.ms} ms, the plan's own proof ${proved.ms} ms`);
   t("the planner is told it may add a proof to its end line", ctx.prompts.some((p) => /Proof of done/.test(p) && /"expect":\[\{"shows"/.test(p)));
   t("without a proof the done-check model is asked, as before", plain.verifies === 1 && plain.say === "Verified.", show(plain));
-  t("a proof that shows now: done with no done-check model", proved.verifies === 0 && proved.say === "Tidied the example list.", show(proved));
+  t("a proof that shows now: done without waiting for the done-check model (started alongside, then cancelled)", !proved.checked && proved.say === "Tidied the example list.", show(proved));
   t("  and it is quicker by about the done-check's time", proved.ms < plain.ms - MODEL_MS * 0.6, `${proved.ms} vs ${plain.ms} ms`);
   const web = (s = {}) => ({ app: "Safari", ...s });
   const plainWeb = await run({ before: web(), after: web(saved) });
   const provedWeb = await run({ expect: [{ shows: "Example saved" }], before: web(), after: web(saved) });
   console.log(`MEASURE time to done, a web page: done-check model ${plainWeb.ms} ms, the plan's own proof ${provedWeb.ms} ms`);
-  t("on a web page too", provedWeb.verifies === 0 && provedWeb.ms < plainWeb.ms - MODEL_MS * 0.6, `${show(provedWeb)} vs ${plainWeb.ms} ms`);
+  t("on a web page too", !provedWeb.checked && provedWeb.say === "Tidied the example list." && provedWeb.ms < plainWeb.ms - MODEL_MS * 0.6, `${show(provedWeb)} vs ${plainWeb.ms} ms`);
 
   // 2. The other kinds of check.
   let r = await run({ expect: [{ gone: "Example draft 3" }], before: { texts: ["Example draft 3"] }, after: { texts: [] } });
-  t("gone: the draft was there at the start and isn't now", r.verifies === 0, show(r));
+  t("gone: the draft was there at the start and isn't now", !r.checked && r.say === "Tidied the example list.", show(r));
   r = await run({ expect: [{ value: { field: "Example name", is: "Ada Example" } }], before: { els: [E("e2", "TextField", "Example name", { value: "" })] }, after: { els: [E("e2", "TextField", "Example name", { value: "Ada Example" })] } });
-  t("value: the field now holds it", r.verifies === 0, show(r));
+  t("value: the field now holds it", !r.checked && r.say === "Tidied the example list.", show(r));
   r = await run({ expect: [{ address: "example.com/orders" }], before: web({ els: [E("e2", "TextField", "Address and Search", { value: "https://example.com/start" })] }), after: { els: [E("e2", "TextField", "Address and Search", { value: "https://www.example.com/orders/7" })] } });
-  t("address: from the browser's address field", r.verifies === 0, show(r));
+  t("address: from the browser's address field", !r.checked && r.say === "Tidied the example list.", show(r));
   r = await run({ expect: [{ shows: "Example list" }, { shows: "Example saved" }], after: saved });
-  t("one check already true and one new: proof", r.verifies === 0, show(r));
+  t("one check already true and one new: proof", !r.checked && r.say === "Tidied the example list.", show(r));
   r = await run({ expect: [{ shows: "Example saved" }], after: saved, lateMs: 400 });
-  t("a proof that shows 0.4 s after the step: looked for again until it does", r.verifies === 0 && r.ms < 500 + 400 + 400, show(r));
+  t("a proof that shows 0.4 s after the step: looked for again until it does", !r.checked && r.say === "Tidied the example list." && r.ms < 500 + 400 + 400, show(r));
 
-  // 3. A wrong "done" is still caught.
+  // 3. A wrong "done" is still caught, in the done-check model's time (it started alongside the looking).
   r = await run({ expect: [{ shows: "Example saved" }], verify: '{"complete": false, "why": "stand-in: nothing saved"}' });
   t("a proof that doesn't show: the done-check model is asked, and its \"not done\" holds", r.verifies === 1 && r.say === "It isn't tidied yet.", show(r));
+  t("  and it costs no more time than without a proof", r.ms < 2 * MODEL_MS + plain.ms + 250, `${r.ms} ms; plan + check + new plan`);
   const missNative = r.ms;
   r = await run({ expect: [{ shows: "Example saved" }], before: web(), after: web(), verify: '{"complete": false, "why": "stand-in: nothing saved"}' });
   t("  on a web page too", r.verifies === 1 && r.say === "It isn't tidied yet.", show(r));
   const worded = await run({ expect: [{ shows: "Example saved" }], after: { texts: ["Example stored"] } });
-  console.log(`MEASURE a proof that misses (looking again first, then the done-check model and, when not done, a new plan): native ${missNative} ms, web page ${r.ms} ms; done but the proof worded differently: ${worded.ms} ms (no proof at all: ${plain.ms} ms)`);
+  console.log(`MEASURE a proof that misses (the done-check model, started alongside, decides; when not done, a new plan): native ${missNative} ms, web page ${r.ms} ms; done but the proof worded differently: ${worded.ms} ms (no proof at all: ${plain.ms} ms)`);
   t("  a finished task whose proof is worded differently: still done, through the done-check model", worded.verifies === 1 && worded.say === "Verified.", show(worded));
+  t("  and no slower than with no proof at all", worded.ms < plain.ms + 250, `${worded.ms} vs ${plain.ms} ms`);
   r = await run({ expect: [{ gone: "Example draft 3" }], before: { texts: ["Example draft 3"] }, after: { app: "Example Other", texts: [] }, verify: '{"complete": false, "why": "stand-in: still there"}' });
   t("  \"gone\" because another app came to the front isn't proof", r.verifies === 1 && r.say === "It isn't tidied yet.", show(r));
   r = await run({ expect: [{ value: { field: "Example name", is: "Ada Example" } }], after: { els: [E("e2", "TextField", "Example name", { value: "Ada" })] }, verify: '{"complete": false, "why": "stand-in: wrong name"}' });
